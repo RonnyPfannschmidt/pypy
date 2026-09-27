@@ -315,8 +315,16 @@ def _fuse_star_call(instrs, i, jump_targets):
                 instrs[j].replace('NOP')
     call.replace('CALL_FUNCTION_EX', (n_positional, n_keywords, has_kwslot))
 
+def _fuse_conversion(instrs, i, jump_targets):
+    # 3.13+: CONVERT_VALUE already makes the string that FORMAT_SIMPLE
+    # formats
+    if (instrs[i].is_host('CONVERT_VALUE') and i + 1 < len(instrs) and
+            instrs[i + 1].is_host('FORMAT_SIMPLE') and
+            instrs[i + 1].offset not in jump_targets):
+        instrs[i + 1].replace('NOP')
+
 _FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
-                  _fuse_star_call]
+                  _fuse_star_call, _fuse_conversion]
 
 
 # opcodes that can end an exception handler that only cleans up before
@@ -654,6 +662,33 @@ decodes('DICT_MERGE', 'DICT_UPDATE')(
     lambda decoder, oparg: [I.Unsupported("Dict-unpacking is not RPython")])
 
 # ____________________________________________________________
+# f-strings, and '%s' % x, which the compiler turns into one since 3.12
+
+# the conversions of FORMAT_VALUE (3.12) and CONVERT_VALUE (3.13+)
+CONVERSION_STR = 1
+CONVERSION_REPR = 2
+CONVERSION_ASCII = 3
+
+def convert_value(conversion):
+    if conversion == CONVERSION_REPR:
+        return [I.UnaryOp(op.repr)]
+    if conversion == CONVERSION_ASCII:
+        return [I.Unsupported("ascii() is not RPython")]
+    return [I.UnaryOp(op.str)]
+
+@decodes('FORMAT_VALUE')
+def decode_format_value(decoder, flags):
+    # 3.12: the conversion and whether a format spec is on the stack
+    if flags & 0x04:
+        return [I.Unsupported("format specs in f-strings are not RPython")]
+    return convert_value(flags & 0x03)
+
+decodes('CONVERT_VALUE')(lambda decoder, conversion:
+                         convert_value(conversion))
+decodes('FORMAT_SIMPLE')(lambda decoder, oparg: [I.UnaryOp(op.str)])
+decodes('BUILD_STRING')(with_oparg(I.BuildString))
+
+# ____________________________________________________________
 # Calls and functions
 
 decodes('CALL')(lambda decoder, oparg: [I.Call(oparg)])
@@ -755,11 +790,7 @@ register_all({
     'SET_ADD': 'set comprehensions',
     'MAP_ADD': 'dict comprehensions',
     'SET_UPDATE': 'set displays',
-    'BUILD_STRING': 'f-strings',
-    'FORMAT_VALUE': 'f-strings',
-    'FORMAT_SIMPLE': 'f-strings',
-    'FORMAT_WITH_SPEC': 'f-strings',
-    'CONVERT_VALUE': 'f-strings',
+    'FORMAT_WITH_SPEC': 'format specs in f-strings',
     'BUILD_INTERPOLATION': 't-strings',
     'BUILD_TEMPLATE': 't-strings',
     'GET_LEN': 'match',

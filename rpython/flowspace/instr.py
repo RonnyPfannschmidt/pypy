@@ -314,6 +314,22 @@ class ListAppend(Instr):
         op.simple_call(w_append_meth, w_value).eval(ctx)
 
 
+class BuildString(Instr):
+    """Concatenate the 'count' strings on top of the stack"""
+    def __init__(self, count):
+        self.count = count
+
+    def eval(self, ctx):
+        pieces_w = ctx.popvalues(self.count)
+        if not pieces_w:
+            ctx.pushvalue(const(''))
+            return
+        w_result = pieces_w[0]
+        for w_piece in pieces_w[1:]:
+            w_result = op.add(w_result, w_piece).eval(ctx)
+        ctx.pushvalue(w_result)
+
+
 class ListExtend(Instr):
     """Extend the list found 'depth' items below the top with the top
     item"""
