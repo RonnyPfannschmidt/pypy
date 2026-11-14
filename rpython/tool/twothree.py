@@ -152,7 +152,7 @@ def is_long(x):
     there an int outside the range of a machine word, which Python 2 would
     have made a long, counts as one."""
     if long is not int:
-        return type(x) is long
+        return isinstance(x, long)
     return type(x) is int and not -sys.maxsize - 1 <= x <= sys.maxsize
 
 
