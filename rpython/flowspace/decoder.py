@@ -3,7 +3,7 @@ Decoders translate host code objects into FlowCode.
 """
 from rpython.flowspace import instr as I
 from rpython.flowspace.bytecode import (
-    BytecodeCorruption, FlowCode, cpython_code_signature)
+    BytecodeCorruption, FlowCode, cpython_code_signature, NO_EXCEPTION_TABLE)
 
 
 class Decoder(object):
@@ -41,6 +41,7 @@ class Decoder(object):
                 instr.offset = offset
             instrs.extend(new)
         offset2pos[len(self.code.co_code)] = len(instrs)
+        self.offset2pos = offset2pos
         for instr in instrs:
             if isinstance(instr, I.JumpInstr):
                 try:
@@ -53,6 +54,11 @@ class Decoder(object):
         """The LineTable of the code object."""
         raise NotImplementedError
 
+    def exceptiontable(self):
+        """The ExceptionTable of the code object, once its instructions
+        are decoded."""
+        return NO_EXCEPTION_TABLE
+
     def signature(self):
         return cpython_code_signature(self.code)
 
@@ -62,4 +68,5 @@ class Decoder(object):
         return FlowCode(self.signature(), code.co_nlocals,
                         list(code.co_varnames), list(code.co_freevars),
                         code.co_flags, code.co_filename, code.co_name,
-                        code.co_firstlineno, instrs, self.linetable())
+                        code.co_firstlineno, instrs, self.linetable(),
+                        self.exceptiontable())

@@ -10,11 +10,14 @@ mean one RPython operation.
 """
 import dis
 import opcode
+from bisect import bisect_left
 
 from rpython.flowspace import instr as I
-from rpython.flowspace.bytecode import BytecodeCorruption, LineTable
+from rpython.flowspace.bytecode import (
+    BytecodeCorruption, ExceptionTable, LineTable)
 from rpython.flowspace.decoder import Decoder
 from rpython.flowspace.operation import op
+from rpython.tool.twothree import builtins
 
 JUMP_OPCODES = frozenset(getattr(opcode, 'hasjump',
                                  opcode.hasjrel + opcode.hasjabs))
@@ -100,6 +103,17 @@ def _null_goes_first():
             return False
 
 NULL_GOES_FIRST = _null_goes_first()
+
+@_decodes('LOAD_COMMON_CONSTANT')
+def _decode_common_constant(instr, code):
+    # the argument indexes a table of constants, which dis keeps privately
+    # and names in argrepr
+    table = getattr(dis, '_common_constants', None)
+    if table is not None:
+        return instr.opname, table[instr.arg]
+    if instr.argrepr == 'None':
+        return instr.opname, None
+    return instr.opname, getattr(builtins, instr.argrepr)
 
 @_decodes('LOAD_GLOBAL')
 def _decode_load_global(instr, code):
@@ -255,6 +269,12 @@ _FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
                   _fuse_star_call]
 
 
+# opcodes that can end an exception handler that only cleans up before
+# RERAISE
+_CLEANUP_OPNAMES = frozenset(['NOP', 'COPY', 'SWAP', 'POP_TOP', 'POP_EXCEPT',
+                              'LOAD_CONST', 'STORE_FAST', 'DELETE_FAST'])
+
+
 class Py3Decoder(Decoder):
     """Decoder for the bytecode of CPython 3.12 and later."""
 
@@ -276,6 +296,7 @@ class Py3Decoder(Decoder):
             instrs.append(HostInstruction(instr, self.code))
         jump_targets = set(instr.host.argval for instr in instrs
                            if instr.host.opcode in JUMP_OPCODES)
+        jump_targets.update(entry.target for entry in self._host_entries())
         for prefix in prefixes:
             if prefix in jump_targets:
                 jump_targets.add(self._prefixed(instrs, prefix))
@@ -292,6 +313,9 @@ class Py3Decoder(Decoder):
             if instr.offset > prefix:
                 return instr.offset
         raise BytecodeCorruption("EXTENDED_ARG at the end of the code")
+
+    def _host_entries(self):
+        return getattr(dis.Bytecode(self.code), 'exception_entries', ())
 
     def read(self):
         """Yield (offset, normalized opname, oparg) for each host
@@ -316,6 +340,49 @@ class Py3Decoder(Decoder):
         if not starts or starts[0][0] != 0:
             starts.insert(0, (0, firstlineno))
         return LineTable(firstlineno, starts)
+
+    def exceptiontable(self):
+        names = dict((instr.offset, instr.opname)
+                     for instr in self.host_instructions)
+        offsets = sorted(names)
+        host_entries = self._host_entries()
+
+        def handler(offset):
+            for entry in host_entries:
+                if entry.start <= offset < entry.end:
+                    return entry
+            return None
+
+        def cleanup_reraise(offset):
+            """The offset of the RERAISE ending the handler at 'offset', if
+            the handler does nothing else than clean up"""
+            for offset in offsets[bisect_left(offsets, offset):]:
+                if names[offset] == 'RERAISE':
+                    return offset
+                if names[offset] not in _CLEANUP_OPNAMES:
+                    return None
+            return None
+
+        def catches(entry):
+            # Python 3.11+ cleans up after comprehensions and 'except ... as'
+            # in handlers of their own.  Counting those would make the flow
+            # space catch implicit exceptions that Python 2 hosts do not.
+            reraise = cleanup_reraise(entry.target)
+            if reraise is None:
+                return True
+            outer = handler(reraise)
+            return outer is not None and catches(outer)
+
+        entries = []
+        for entry in host_entries:
+            try:
+                target = self.offset2pos[entry.target]
+            except KeyError:
+                raise BytecodeCorruption("exception handler inside an "
+                                         "instruction")
+            entries.append((entry.start, entry.end, target, entry.depth,
+                            entry.lasti, catches(entry)))
+        return ExceptionTable(tuple(entries))
 
 
 def decodes(*names):
@@ -410,7 +477,9 @@ def decode_load_attr_push_null(decoder, oparg):
 def decode_load_const(decoder, oparg):
     return [I.LoadConst(decoder.code.co_consts[oparg])]
 
-decodes('LOAD_SMALL_INT')(with_oparg(I.LoadConst))
+decodes('LOAD_SMALL_INT', 'LOAD_COMMON_CONSTANT')(with_oparg(I.LoadConst))
+decodes('LOAD_ASSERTION_ERROR')(
+    lambda decoder, oparg: [I.LoadConst(AssertionError)])
 
 @decodes('RETURN_CONST')
 def decode_return_const(decoder, oparg):
@@ -553,12 +622,17 @@ register_all({
     'JUMP_BACKWARD_NO_INTERRUPT': I.Jump,
     'JUMP_ABSOLUTE': I.Jump,
     'FOR_ITER': I.ForIter,
+    'RAISE_VARARGS': I.Py3Raise,
+    'RERAISE': I.Reraise,
 }, with_oparg)
 
 register_all({
     'GET_ITER': I.GetIter,
     'RETURN_VALUE': I.ReturnValue,
     'YIELD_VALUE': I.YieldValue,
+    'PUSH_EXC_INFO': I.PushExcInfo,
+    'POP_EXCEPT': I.PopExcept,
+    'CHECK_EXC_MATCH': I.CheckExcMatch,
 }, no_operand)
 
 def conditional_jump(cls, cond):
