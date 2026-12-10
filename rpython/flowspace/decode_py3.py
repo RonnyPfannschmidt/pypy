@@ -86,6 +86,42 @@ def _decode_free_variable(instr, code):
     # co_freevars means the same on every host.
     return instr.opname, code.co_freevars.index(instr.argval)
 
+@_decodes('CALL_INTRINSIC_1')
+def _decode_intrinsic(instr, code):
+    return instr.opname, instr.argrepr
+
+def _null_goes_first():
+    """Whether the host puts the NULL of a call below the callable (3.11
+    and 3.12) or above it (3.13+)."""
+    for instr in dis.get_instructions((lambda f: f()).__code__):
+        if instr.opname == 'PUSH_NULL':
+            return True
+        if instr.opname.startswith('LOAD_FAST'):
+            return False
+
+NULL_GOES_FIRST = _null_goes_first()
+
+@_decodes('LOAD_GLOBAL')
+def _decode_load_global(instr, code):
+    nameindex = code.co_names.index(instr.argval)
+    if dis.stack_effect(instr.opcode, instr.arg) == 2:
+        # 3.11+ flag bit: push a NULL for CALL as well
+        if NULL_GOES_FIRST:
+            return 'PUSH_NULL_LOAD_GLOBAL', nameindex
+        return 'LOAD_GLOBAL_PUSH_NULL', nameindex
+    return instr.opname, nameindex
+
+@_decodes('LOAD_ATTR')
+def _decode_load_attr(instr, code):
+    nameindex = code.co_names.index(instr.argval)
+    if dis.stack_effect(instr.opcode, instr.arg) == 1:
+        # 3.12+ flag bit: a method lookup for CALL.  The flow space pushes
+        # the bound method and NULL, in the host's order.
+        if NULL_GOES_FIRST:
+            return 'PUSH_NULL_LOAD_ATTR', nameindex
+        return 'LOAD_ATTR_PUSH_NULL', nameindex
+    return instr.opname, nameindex
+
 
 class HostInstruction(object):
     """A dis instruction with its normalized name and argument, and what
@@ -111,6 +147,23 @@ class HostInstruction(object):
 # ____________________________________________________________
 # Fusing instruction sequences
 
+def _operands_start(instrs, index, count, jump_targets):
+    """Index of the first instruction computing the 'count' values that
+    instrs[index] consumes, or None if they are not straight-line code."""
+    depth = 0
+    i = index
+    while depth < count:
+        i -= 1
+        if i < 0:
+            return None
+        instr = instrs[i]
+        if instr.host.opcode in JUMP_OPCODES or instr.offset in jump_targets:
+            return None
+        depth += instr.stack_effect()
+    if depth != count:
+        return None
+    return i
+
 
 # Python 3.12+ compiles del x[a:b], and 3.14 also x[a:b], to a
 # BUILD_SLICE that the next instruction consumes.  RPython has no slice
@@ -131,7 +184,75 @@ def _fuse_slice(instrs, i, jump_targets):
             instr.replace('NOP')
             following.replace(opname)
 
-_FUSING_PASSES = [_fuse_slice]
+def _fuse_constant_list(instrs, i, jump_targets):
+    # [1, 2, 3] is BUILD_LIST 0, LOAD_CONST (1, 2, 3), LIST_EXTEND 1
+    if (instrs[i].is_host('LIST_EXTEND', 1) and i >= 2 and
+            instrs[i - 1].is_host('LOAD_CONST') and
+            instrs[i - 2].is_host('BUILD_LIST', 0) and
+            instrs[i - 1].offset not in jump_targets and
+            instrs[i].offset not in jump_targets):
+        instrs[i].replace('BUILD_LIST_FROM_CONST', instrs[i - 1].oparg)
+        instrs[i - 1].replace('NOP')
+        instrs[i - 2].replace('NOP')
+
+def _fuse_keyword_names(instrs, i, jump_targets):
+    # 3.12: KW_NAMES sets the keyword names of the CALL that follows it.
+    # Load them instead, which is how CALL_KW of 3.13+ expects them.
+    instr = instrs[i]
+    if instr.is_host('KW_NAMES'):
+        instr.replace('LOAD_CONST', instr.oparg)
+        assert instrs[i + 1].opname == 'CALL'
+        instrs[i + 1].replace('CALL_KW', instrs[i + 1].oparg)
+
+def _fuse_star_call(instrs, i, jump_targets):
+    """f(a, *args, k=v) builds a list, extends it with args, converts it
+    to a tuple, builds a dict of the keywords and calls
+    CALL_FUNCTION_EX.  RPython has a fixed number of arguments and
+    keywords, so the builders become NOPs that leave the values on the
+    stack, and CALL_FUNCTION_EX gets their number:
+    (positional count, keyword count or None, whether there is a
+    keyword slot).  Anything else stays as it is, and fails where the
+    instructions find a list or dict that they cannot unpack.
+    """
+    call = instrs[i]
+    if not call.is_host('CALL_FUNCTION_EX'):
+        return
+    # the callable, NULL or self, the arguments and on 3.14 or with
+    # keywords, their dict or NULL
+    has_kwslot = 1 - call.stack_effect() == 4
+    n_keywords = None
+    star_end = i - 1
+    if has_kwslot:
+        builder = instrs[i - 1]
+        if builder.is_host('BUILD_MAP') and builder.offset not in jump_targets:
+            start = _operands_start(instrs, i - 1, 2 * builder.oparg,
+                                    jump_targets)
+            if start is not None:
+                n_keywords = builder.oparg
+                builder.replace('NOP')
+                star_end = start - 1
+        else:
+            start = _operands_start(instrs, i, 1, jump_targets)
+            if start is None:
+                return
+            star_end = start - 1
+    n_positional = 0
+    if (star_end >= 1 and
+            instrs[star_end].is_host('CALL_INTRINSIC_1') and
+            instrs[star_end].host.argrepr == 'INTRINSIC_LIST_TO_TUPLE' and
+            instrs[star_end - 1].is_host('LIST_EXTEND', 1)):
+        extend = star_end - 1
+        start = _operands_start(instrs, extend, 1, jump_targets)
+        if (start is not None and start >= 1 and
+                instrs[start - 1].is_host('BUILD_LIST') and
+                instrs[start].offset not in jump_targets):
+            n_positional = instrs[start - 1].oparg
+            for j in (start - 1, extend, star_end):
+                instrs[j].replace('NOP')
+    call.replace('CALL_FUNCTION_EX', (n_positional, n_keywords, has_kwslot))
+
+_FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
+                  _fuse_star_call]
 
 
 class Py3Decoder(Decoder):
@@ -260,11 +381,30 @@ def decode_store_fast_store_fast(decoder, oparg):
     return [I.StoreFast(first), I.StoreFast(second)]
 
 register_all({
+    'LOAD_GLOBAL': I.LoadGlobal,
     'LOAD_NAME': I.LoadGlobal,
+    'LOAD_ATTR': I.LoadAttr,
     'STORE_ATTR': I.StoreAttr,
     'IMPORT_NAME': I.ImportName,
     'IMPORT_FROM': I.ImportFrom,
 }, with_name)
+
+@decodes('PUSH_NULL_LOAD_GLOBAL')
+def decode_push_null_load_global(decoder, oparg):
+    return [I.PushNull(), I.LoadGlobal(decoder.code.co_names[oparg])]
+
+@decodes('LOAD_GLOBAL_PUSH_NULL')
+def decode_load_global_push_null(decoder, oparg):
+    return [I.LoadGlobal(decoder.code.co_names[oparg]), I.PushNull()]
+
+@decodes('PUSH_NULL_LOAD_ATTR')
+def decode_push_null_load_attr(decoder, oparg):
+    return [I.LoadAttr(decoder.code.co_names[oparg]), I.PushNull(),
+            I.Swap(2)]
+
+@decodes('LOAD_ATTR_PUSH_NULL')
+def decode_load_attr_push_null(decoder, oparg):
+    return [I.LoadAttr(decoder.code.co_names[oparg]), I.PushNull()]
 
 @decodes('LOAD_CONST')
 def decode_load_const(decoder, oparg):
@@ -342,6 +482,14 @@ def decode_is_op(decoder, invert):
 def decode_contains_op(decoder, invert):
     return [I.Compare('not_in' if invert else 'in')]
 
+@decodes('CALL_INTRINSIC_1')
+def decode_call_intrinsic_1(decoder, name):
+    if name == 'INTRINSIC_UNARY_POSITIVE':
+        return [I.UnaryOp(op.pos)]
+    if name == 'INTRINSIC_LIST_TO_TUPLE':
+        return [I.Unsupported("tuple(list) is not RPython")]
+    return [I.Unsupported("%s is not RPython" % (name,))]
+
 # ____________________________________________________________
 # Containers and slices
 
@@ -349,6 +497,7 @@ register_all({
     'BUILD_TUPLE': I.BuildTuple,
     'BUILD_LIST': I.BuildList,
     'LIST_APPEND': I.ListAppend,
+    'LIST_EXTEND': I.ListExtend,
     'UNPACK_SEQUENCE': I.UnpackSequence,
 }, with_oparg)
 
@@ -356,6 +505,12 @@ register_all({
     'STORE_SUBSCR': I.StoreSubscr,
     'DELETE_SUBSCR': I.DeleteSubscr,
 }, no_operand)
+
+@decodes('BUILD_LIST_FROM_CONST')
+def decode_build_list_from_const(decoder, constindex):
+    values = decoder.code.co_consts[constindex]
+    return [I.LoadConst(value) for value in values] + [
+        I.BuildList(len(values))]
 
 @decodes('BUILD_SLICE')
 def decode_build_slice(decoder, oparg):
@@ -372,8 +527,20 @@ decodes('STORE_SLICE_3', 'STORE_SLICE')(
 decodes('DELETE_SLICE_3')(
     lambda decoder, oparg: [I.DeleteSlice(True, True)])
 
+decodes('DICT_MERGE')(
+    lambda decoder, oparg: [I.Unsupported("Dict-unpacking is not RPython")])
+
 # ____________________________________________________________
 # Calls and functions
+
+decodes('CALL')(lambda decoder, oparg: [I.Call(oparg)])
+decodes('CALL_KW')(lambda decoder, oparg: [I.CallKw(oparg)])
+
+@decodes('CALL_FUNCTION_EX')
+def decode_call_function_ex(decoder, shape):
+    # see _fuse_star_call
+    n_positional, n_keywords, has_kwslot = shape
+    return [I.CallEx(n_positional, n_keywords, has_kwslot)]
 
 decodes('MAKE_FUNCTION')(with_oparg(I.MakeFunction))
 
