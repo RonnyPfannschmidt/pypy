@@ -311,6 +311,36 @@ class ListExtend(Instr):
         op.simple_call(w_extend, w_iterable).eval(ctx)
 
 
+def newdict(ctx, keys_w, values_w):
+    w_dict = op.newdict().eval(ctx)
+    for w_key, w_value in zip(keys_w, values_w):
+        op.setitem(w_dict, w_key, w_value).eval(ctx)
+    return w_dict
+
+
+class BuildMapFromItems(Instr):
+    """BUILD_MAP of Python 3: a dict of the 'count' key-value pairs on the
+    stack.  Python 2's pushes an empty dict that STORE_MAP fills."""
+    def __init__(self, count):
+        self.count = count
+
+    def eval(self, ctx):
+        items = ctx.popvalues(2 * self.count)
+        ctx.pushvalue(newdict(ctx, items[0::2], items[1::2]))
+
+
+class BuildConstKeyMap(Instr):
+    """A dict of 'count' values and the constant tuple of their keys"""
+    def __init__(self, count):
+        self.count = count
+
+    def eval(self, ctx):
+        w_keys = ctx.popvalue()
+        values_w = ctx.popvalues(self.count)
+        keys_w = [const(key) for key in w_keys.value]
+        ctx.pushvalue(newdict(ctx, keys_w, values_w))
+
+
 class StoreMap(Instr):
     def eval(self, ctx):
         w_key = ctx.popvalue()
