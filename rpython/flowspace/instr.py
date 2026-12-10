@@ -302,19 +302,53 @@ class StoreMap(Instr):
         op.setitem(w_dict, w_key, w_value).eval(ctx)
 
 
+def constant_slice_bounds(w_index):
+    """(w_start, w_stop) if w_index is a constant slice without a step.
+
+    Python 3.14 loads constant slices such as x[1:] with LOAD_CONST
+    instead of building them; they mean getslice() as before.
+    """
+    if isinstance(w_index, Constant) and type(w_index.value) is slice:
+        s = w_index.value
+        if s.step is None:
+            return const(s.start), const(s.stop)
+    return None
+
+
+class Subscript(Instr):
+    """obj[index] of Python 3, where the index may be a constant slice"""
+    def eval(self, ctx):
+        w_index = ctx.popvalue()
+        w_obj = ctx.popvalue()
+        bounds = constant_slice_bounds(w_index)
+        if bounds is not None:
+            w_result = op.getslice(w_obj, *bounds).eval(ctx)
+        else:
+            w_result = op.getitem(w_obj, w_index).eval(ctx)
+        ctx.pushvalue(w_result)
+
+
 class StoreSubscr(Instr):
     def eval(self, ctx):
         w_subscr = ctx.popvalue()
         w_obj = ctx.popvalue()
         w_newvalue = ctx.popvalue()
-        op.setitem(w_obj, w_subscr, w_newvalue).eval(ctx)
+        bounds = constant_slice_bounds(w_subscr)
+        if bounds is not None:
+            op.setslice(w_obj, bounds[0], bounds[1], w_newvalue).eval(ctx)
+        else:
+            op.setitem(w_obj, w_subscr, w_newvalue).eval(ctx)
 
 
 class DeleteSubscr(Instr):
     def eval(self, ctx):
         w_subscr = ctx.popvalue()
         w_obj = ctx.popvalue()
-        op.delitem(w_obj, w_subscr).eval(ctx)
+        bounds = constant_slice_bounds(w_subscr)
+        if bounds is not None:
+            op.delslice(w_obj, *bounds).eval(ctx)
+        else:
+            op.delitem(w_obj, w_subscr).eval(ctx)
 
 
 class _SliceInstr(Instr):
