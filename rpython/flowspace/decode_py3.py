@@ -450,6 +450,7 @@ register_all({
     'LOAD_FAST': I.LoadFast,
     'LOAD_FAST_CHECK': I.LoadFast,
     'LOAD_FAST_BORROW': I.LoadFast,
+    'LOAD_FAST_AND_CLEAR': I.LoadFastAndClear,
     'STORE_FAST': I.StoreFast,
     'DELETE_FAST': I.DeleteFast,
     'LOAD_DEREF': I.LoadDeref,

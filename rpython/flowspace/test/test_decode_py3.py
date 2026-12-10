@@ -65,3 +65,10 @@ def test_exception_table_targets_are_positions():
         assert 0 <= target < len(code.instrs)
     [catching] = [entry for entry in entries if entry[5]]
     assert isinstance(code.instrs[catching[2]], I.PushExcInfo)
+
+
+def test_cleanup_handlers_do_not_catch():
+    def f(xs):
+        return [x + 1 for x in xs]
+    code = decode(f)
+    assert not any(entry[5] for entry in code.exceptiontable.entries)
