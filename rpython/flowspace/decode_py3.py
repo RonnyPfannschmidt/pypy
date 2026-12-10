@@ -48,6 +48,18 @@ def _normalize(instr, code):
         return instr.opname, 0
     return instr.opname, instr.arg
 
+@_decodes('LOAD_FAST_LOAD_FAST', 'LOAD_FAST_BORROW_LOAD_FAST_BORROW',
+          'STORE_FAST_LOAD_FAST', 'STORE_FAST_STORE_FAST')
+def _decode_two_locals(instr, code):
+    return instr.opname, (instr.arg >> 4, instr.arg & 15)
+
+@_decodes('LOAD_DEREF', 'STORE_DEREF', 'DELETE_DEREF', 'LOAD_CLOSURE')
+def _decode_free_variable(instr, code):
+    # Python 3.11+ numbers these across locals, cells and free variables.
+    # RPython functions have no cell variables, so an index into
+    # co_freevars means the same on every host.
+    return instr.opname, code.co_freevars.index(instr.argval)
+
 
 class HostInstruction(object):
     """A dis instruction with its normalized name and argument"""
@@ -134,16 +146,36 @@ def nothing(decoder, oparg):
 # ____________________________________________________________
 # Interpreter bookkeeping
 
-decodes('NOP')(nothing)
+# interpreter bookkeeping of CPython 3.11+: the flow space takes the free
+# variables from the function's closure (see LoadDeref)
+decodes('NOP', 'RESUME', 'NOT_TAKEN', 'COPY_FREE_VARS')(nothing)
 
 # ____________________________________________________________
 # Variables, names and constants
 
 register_all({
     'LOAD_FAST': I.LoadFast,
+    'LOAD_FAST_CHECK': I.LoadFast,
+    'LOAD_FAST_BORROW': I.LoadFast,
     'STORE_FAST': I.StoreFast,
     'DELETE_FAST': I.DeleteFast,
+    'LOAD_DEREF': I.LoadDeref,
 }, with_oparg)
+
+@decodes('LOAD_FAST_LOAD_FAST', 'LOAD_FAST_BORROW_LOAD_FAST_BORROW')
+def decode_load_fast_load_fast(decoder, oparg):
+    first, second = oparg
+    return [I.LoadFast(first), I.LoadFast(second)]
+
+@decodes('STORE_FAST_LOAD_FAST')
+def decode_store_fast_load_fast(decoder, oparg):
+    store, load = oparg
+    return [I.StoreFast(store), I.LoadFast(load)]
+
+@decodes('STORE_FAST_STORE_FAST')
+def decode_store_fast_store_fast(decoder, oparg):
+    first, second = oparg
+    return [I.StoreFast(first), I.StoreFast(second)]
 
 register_all({
     'LOAD_NAME': I.LoadGlobal,
@@ -156,6 +188,12 @@ register_all({
 def decode_load_const(decoder, oparg):
     return [I.LoadConst(decoder.code.co_consts[oparg])]
 
+decodes('LOAD_SMALL_INT')(with_oparg(I.LoadConst))
+
+@decodes('RETURN_CONST')
+def decode_return_const(decoder, oparg):
+    return [I.LoadConst(decoder.code.co_consts[oparg]), I.ReturnValue()]
+
 @decodes('STORE_GLOBAL')
 def decode_store_global(decoder, oparg):
     return [I.Unsupported("Attempting to modify global variable  %r."
@@ -165,6 +203,9 @@ def decode_store_global(decoder, oparg):
 # Stack manipulation
 
 decodes('POP_TOP')(no_operand(I.PopTop))
+decodes('PUSH_NULL')(no_operand(I.PushNull))
+decodes('COPY')(with_oparg(I.Copy))
+decodes('SWAP')(with_oparg(I.Swap))
 
 # ____________________________________________________________
 # Operators
