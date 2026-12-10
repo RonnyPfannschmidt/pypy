@@ -103,13 +103,29 @@ class LoadFast(Instr):
         ctx.pushvalue(w_value)
 
 
+class LoadFastAndClear(Instr):
+    """Python 3.12+ inlined comprehensions save their variable, which may
+    be unbound (NULL), and StoreFast restores it afterwards"""
+    def __init__(self, index):
+        self.index = index
+
+    def eval(self, ctx):
+        ctx.pushvalue(ctx.locals_w[self.index])
+        ctx.locals_w = ctx.locals_w[:]
+        ctx.locals_w[self.index] = None
+
+
 class StoreFast(Instr):
     def __init__(self, index):
         self.index = index
 
     def eval(self, ctx):
         w_newvalue = ctx.popvalue()
-        assert w_newvalue is not None
+        if w_newvalue is None:
+            # the NULL of LoadFastAndClear
+            ctx.locals_w = ctx.locals_w[:]
+            ctx.locals_w[self.index] = None
+            return
         if isinstance(w_newvalue, Raise):
             # except ... as name: of an exception table handler
             w_newvalue = w_newvalue.w_exc.w_value
