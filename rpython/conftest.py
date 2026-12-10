@@ -1,3 +1,4 @@
+import sys
 import py, pytest
 from rpython.tool import leakfinder
 from rpython.tool.dump_on_kill import install as _install_dump_on_kill
@@ -7,6 +8,13 @@ pytest_plugins = 'rpython.tool.pytest.expecttest'
 _install_dump_on_kill()
 
 option = None
+
+# the syntax or bytecode of one Python version on purpose: other hosts
+# cannot parse or decode them
+if sys.version_info[0] >= 3:
+    collect_ignore_glob = ['*_py2.py', '*_py27.py']
+else:
+    collect_ignore_glob = ['*_py3.py']
 
 try:
     from hypothesis import settings
