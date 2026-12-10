@@ -13,7 +13,8 @@ from rpython.flowspace.specialcase import (
     rpython_print_item, rpython_print_newline)
 from rpython.flowspace.flowcontext import (
     FlowingError, Return, Raise, Break, Continue, FlowSignal,
-    LoopBlock, ExceptBlock, IterBlock, FinallyBlock, WithBlock)
+    LoopBlock, ExceptBlock, IterBlock, IterToEndForBlock, FinallyBlock,
+    WithBlock)
 
 w_None = const(None)
 
@@ -467,6 +468,18 @@ class JumpIfOrPop(JumpInstr):
         ctx.popvalue()
 
 
+class PopJumpIfNone(JumpInstr):
+    """Pop the top item and jump if whether it is None is 'is_none'."""
+    def __init__(self, is_none, target):
+        self.is_none = is_none
+        self.target = target
+
+    def eval(self, ctx):
+        w_value = ctx.popvalue()
+        if ctx.guessbool(op.is_(w_value, w_None).eval(ctx)) == self.is_none:
+            return self.target
+
+
 class GetIter(Instr):
     def eval(self, ctx):
         w_iterable = ctx.popvalue()
@@ -479,6 +492,17 @@ class ForIter(JumpInstr):
     def eval(self, ctx):
         w_iterator = ctx.peekvalue()
         ctx.blockstack.append(IterBlock(ctx, self.target))
+        w_nextitem = op.next(w_iterator).eval(ctx)
+        ctx.blockstack.pop()
+        ctx.pushvalue(w_nextitem)
+
+
+class ForIterToEndFor(JumpInstr):
+    """FOR_ITER of Python 3.12+: the iterator stays on the stack when it is
+    exhausted, for END_FOR to pop it with a placeholder above it."""
+    def eval(self, ctx):
+        w_iterator = ctx.peekvalue()
+        ctx.blockstack.append(IterToEndForBlock(ctx, self.target))
         w_nextitem = op.next(w_iterator).eval(ctx)
         ctx.blockstack.pop()
         ctx.pushvalue(w_nextitem)
