@@ -110,6 +110,9 @@ class StoreFast(Instr):
     def eval(self, ctx):
         w_newvalue = ctx.popvalue()
         assert w_newvalue is not None
+        if isinstance(w_newvalue, Raise):
+            # except ... as name: of an exception table handler
+            w_newvalue = w_newvalue.w_exc.w_value
         ctx.locals_w = ctx.locals_w[:]
         ctx.locals_w[self.index] = w_newvalue
         if isinstance(w_newvalue, Variable):
@@ -624,6 +627,59 @@ class Py2Raise(Instr):
             w_type = ctx.popvalue()
             operror = ctx.exc_from_raise(w_type, w_None)
         raise Raise(operror)
+
+
+class Py3Raise(Py2Raise):
+    """'raise' of Python 3: with two arguments, 'raise exc from cause'"""
+    def eval(self, ctx):
+        if self.nargs == 2:
+            w_cause = ctx.popvalue()
+            if w_cause != w_None:
+                raise FlowingError("raise ... from is not RPython, "
+                                   "except 'from None'")
+            return Py2Raise(1).eval(ctx)
+        return Py2Raise.eval(self, ctx)
+
+
+# ____________________________________________________________
+# Python 3.11+ exception table handlers
+#
+# Entering a handler pushes the Raise signal (see FlowContext.enter_handler)
+
+class PushExcInfo(Instr):
+    def eval(self, ctx):
+        signal = ctx.popvalue()
+        if ctx.last_exception is None:
+            ctx.pushvalue(w_None)
+        else:
+            ctx.pushvalue(Raise(ctx.last_exception))
+        ctx.pushvalue(signal)
+        ctx.last_exception = signal.w_exc
+
+
+class PopExcept(Instr):
+    def eval(self, ctx):
+        previous = ctx.popvalue()
+        if isinstance(previous, Raise):
+            ctx.last_exception = previous.w_exc
+        else:
+            ctx.last_exception = None
+
+
+class CheckExcMatch(Instr):
+    def eval(self, ctx):
+        w_check_class = ctx.popvalue()
+        signal = ctx.peekvalue()
+        ctx.pushvalue(const(ctx.exception_match(signal.w_exc.w_type,
+                                                w_check_class)))
+
+
+class Reraise(Instr):
+    def __init__(self, oparg):
+        self.oparg = oparg
+
+    def eval(self, ctx):
+        raise ctx.popvalue()
 
 
 # ____________________________________________________________
