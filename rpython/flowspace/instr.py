@@ -82,6 +82,12 @@ class Swap(Instr):
         ctx.settopvalue(w_top, self.n - 1)
 
 
+class PushNull(Instr):
+    """The NULL of the Python 3.11+ calling convention, see Call"""
+    def eval(self, ctx):
+        ctx.pushvalue(None)
+
+
 # ____________________________________________________________
 # Variables and names
 
