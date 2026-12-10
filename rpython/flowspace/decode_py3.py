@@ -66,6 +66,19 @@ def _decode_comparison(instr, code):
 def _decode_binary_operator(instr, code):
     return instr.opname, instr.argrepr
 
+@_decodes('FOR_ITER')
+def _decode_for_iter(instr, code):
+    if dis.stack_effect(instr.opcode, instr.arg, jump=True) > 0:
+        # 3.12+: an exhausted iterator stays on the stack, and the jump
+        # lands on END_FOR, which pops it with a placeholder above it
+        return 'FOR_ITER_TO_END_FOR', instr.argval
+    return instr.opname, instr.argval
+
+@_decodes('END_FOR')
+def _decode_end_for(instr, code):
+    # END_FOR pops two values on 3.12, one on 3.13+
+    return instr.opname, -dis.stack_effect(instr.opcode)
+
 @_decodes('LOAD_DEREF', 'STORE_DEREF', 'DELETE_DEREF', 'LOAD_CLOSURE')
 def _decode_free_variable(instr, code):
     # Python 3.11+ numbers these across locals, cells and free variables.
@@ -369,7 +382,10 @@ decodes('MAKE_FUNCTION')(with_oparg(I.MakeFunction))
 
 register_all({
     'JUMP_FORWARD': I.Jump,
+    'JUMP_BACKWARD': I.Jump,
+    'JUMP_BACKWARD_NO_INTERRUPT': I.Jump,
     'JUMP_ABSOLUTE': I.Jump,
+    'FOR_ITER': I.ForIter,
 }, with_oparg)
 
 register_all({
@@ -383,6 +399,16 @@ def conditional_jump(cls, cond):
 
 decodes('POP_JUMP_IF_FALSE')(conditional_jump(I.PopJumpIf, False))
 decodes('POP_JUMP_IF_TRUE')(conditional_jump(I.PopJumpIf, True))
+decodes('POP_JUMP_IF_NONE')(conditional_jump(I.PopJumpIfNone, True))
+decodes('POP_JUMP_IF_NOT_NONE')(conditional_jump(I.PopJumpIfNone, False))
+
+decodes('FOR_ITER_TO_END_FOR')(with_oparg(I.ForIterToEndFor))
+
+@decodes('END_FOR')
+def decode_end_for(decoder, count):
+    return [I.PopTop() for _ in range(count)]
+
+decodes('POP_ITER')(no_operand(I.PopTop))
 
 # ____________________________________________________________
 # Not RPython
