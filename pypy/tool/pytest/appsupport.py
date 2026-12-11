@@ -3,9 +3,20 @@ import linecache
 
 import py
 import pytest
+from pypy import pypydir
 from pypy.interpreter import gateway, pycode, typedef, baseobjspace
 from pypy.interpreter.error import OperationError, oefmt
-from _pytest.assertion.reinterpret import reinterpret as interpret
+
+try:
+    from _pytest.assertion.reinterpret import reinterpret as interpret
+except ImportError:
+    try:
+        from _pytest.assertion.newinterpret import interpret
+    except ImportError:
+        # pytest 3.0 removed assertion reinterpretation altogether.  Without
+        # it an app-level AssertionError carries no explanation, which is the
+        # same thing --assert=plain gives at interpreter level.
+        interpret = None
 
 # ____________________________________________________________
 
@@ -92,6 +103,12 @@ class AppFrame(py.code.Frame):
 class AppExceptionInfo(py.code.ExceptionInfo):
     """An ExceptionInfo object representing an app-level exception."""
 
+    def getrepr(self, *args, **kwargs):
+        # pytest 4 also passes truncate_locals, which the py.code.ExceptionInfo
+        # this inherits from predates
+        kwargs.pop('truncate_locals', None)
+        return super(AppExceptionInfo, self).getrepr(*args, **kwargs)
+
     def __init__(self, space, operr):
         self.space = space
         self.operr = operr
@@ -158,6 +175,39 @@ class AppTraceback(py.code.Traceback):
             apptb = space.getattr(apptb, space.wrap('tb_next'))
         list.__init__(self, l)
 
+# shown in short style: they are mostly the machinery between two
+# interesting frames
+_INTERPRETER_FILES = set([
+    py.path.local(pypydir).dirpath().join(name)
+    for name in ['pypy/interpreter/baseobjspace.py',
+                 'pypy/interpreter/error.py',
+                 'pypy/interpreter/executioncontext.py',
+                 'pypy/interpreter/function.py',
+                 'pypy/interpreter/gateway.py',
+                 'pypy/interpreter/pycode.py',
+                 'pypy/interpreter/pyframe.py',
+                 'pypy/interpreter/pyopcode.py',
+                 'pypy/objspace/descroperation.py',
+                 'pypy/objspace/std/callmethod.py',
+                 'pypy/objspace/std/frame.py',
+                 'rpython/rlib/rvmprof/rvmprof.py']])
+
+def prune_interp_traceback(excinfo, execute_appex):
+    """Start an interp-level traceback after the execute_appex() method
+    that ran the test, and show interpreter frames in short style, except
+    the one that raised. Returns False if excinfo is not such a
+    traceback."""
+    traceback = excinfo.traceback
+    code = py.code.Code(execute_appex)
+    ntraceback = traceback.cut(path=code.path, firstlineno=code.firstlineno)
+    if ntraceback == traceback:
+        return False
+    excinfo.traceback = traceback = py.code.Traceback(ntraceback[1:])
+    for entry in traceback[:-1]:
+        if entry.path in _INTERPRETER_FILES:
+            entry.set_repr_style("short")
+    return True
+
 # ____________________________________________________________
 
 def build_pytest_assertion(space):
@@ -183,7 +233,7 @@ def build_pytest_assertion(space):
             except py.error.ENOENT:
                 source = None
             from pypy import conftest
-            if source:
+            if interpret is not None and source:
                 msg = interpret(source, runner, should_fail=True)
                 space.setattr(w_self, space.wrap('args'),
                             space.newtuple([space.wrap(msg)]))

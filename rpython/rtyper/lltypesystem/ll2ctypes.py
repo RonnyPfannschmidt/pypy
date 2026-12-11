@@ -1,22 +1,16 @@
 from __future__ import print_function
 
 import sys
+from rpython.tool.twothree import get_function, long, unichr, unicode
 
-try:
-    import ctypes
-    import ctypes.util
+import ctypes
+import ctypes.util
 
-    if not hasattr(ctypes, 'c_longdouble'):
-        ctypes.c_longdouble = ctypes.c_double
-except ImportError:
-    ctypes = None
+if not hasattr(ctypes, 'c_longdouble'):
+    ctypes.c_longdouble = ctypes.c_double
 
-if sys.version_info >= (2, 6):
-    load_library_kwargs = {'use_errno': True}
-else:
-    load_library_kwargs = {}
-
-import os, platform as host_platform
+import os
+import platform as host_platform
 from rpython.rtyper.lltypesystem import lltype, llmemory
 from rpython.tool.twothree import reraise
 from rpython.rtyper.extfunc import ExtRegistryEntry
@@ -33,7 +27,7 @@ from rpython.rtyper import raddress
 from rpython.translator.platform import platform
 from array import array
 try:
-    from thread import _local as tlsobject
+    from threading import local as tlsobject
 except ImportError:
     class tlsobject(object):
         pass
@@ -359,12 +353,7 @@ def build_new_ctypes_type(T, delayed_builders):
                 restype = None
             else:
                 restype = get_ctypes_type(T.TO.RESULT)
-            try:
-                kwds = {'use_errno': True}
-                return functype(restype, *argtypes, **kwds)
-            except TypeError:
-                # unexpected 'use_errno' argument, old ctypes version
-                return functype(restype, *argtypes)
+            return functype(restype, *argtypes, use_errno=True)
         elif isinstance(T.TO, lltype.OpaqueType):
             return ctypes.c_void_p
         else:
@@ -661,7 +650,7 @@ class _fixedsizedarray_mixin(_parentable_mixin):
 
     def __getattr__(self, field_name):
         if hasattr(self, '_items'):
-            obj = lltype._fixedsizearray.__getattr__.im_func(self, field_name)
+            obj = get_function(lltype._fixedsizearray.__getattr__)(self, field_name)
             return obj
         else:
             cobj = getattr(self._storage.contents, field_name)
@@ -674,14 +663,14 @@ class _fixedsizedarray_mixin(_parentable_mixin):
         else:
             cobj = lltype2ctypes(value)
             if hasattr(self, '_items'):
-                lltype._fixedsizearray.__setattr__.im_func(self, field_name, cobj)
+                get_function(lltype._fixedsizearray.__setattr__)(self, field_name, cobj)
             else:
                 setattr(self._storage.contents, field_name, cobj)
 
 
     def getitem(self, index, uninitialized_ok=False):
         if hasattr(self, '_items'):
-            obj = lltype._fixedsizearray.getitem.im_func(self,
+            obj = get_function(lltype._fixedsizearray.getitem)(self,
                                      index, uninitialized_ok=uninitialized_ok)
             return obj
         else:
@@ -690,7 +679,7 @@ class _fixedsizedarray_mixin(_parentable_mixin):
     def setitem(self, index, value):
         cobj = lltype2ctypes(value)
         if hasattr(self, '_items'):
-            lltype._fixedsizearray.setitem.im_func(self, index, value)
+            get_function(lltype._fixedsizearray.setitem)(self, index, value)
         else:
             setattr(self, 'item%d' % index, cobj)
 
@@ -1175,9 +1164,9 @@ if ctypes:
     libc_name = get_libc_name()     # Make sure the name is determined during import, not at runtime
     if _FREEBSD:
         RTLD_DEFAULT = -2  # see <dlfcn.h>
-        rtld_default_lib = ctypes.CDLL("ld-elf.so.1", handle=RTLD_DEFAULT, **load_library_kwargs)
+        rtld_default_lib = ctypes.CDLL("ld-elf.so.1", handle=RTLD_DEFAULT, use_errno=True)
     # XXX is this always correct???
-    standard_c_lib = ctypes.CDLL(libc_name, **load_library_kwargs)
+    standard_c_lib = ctypes.CDLL(libc_name, use_errno=True)
 else:
     libc_name = 'no ctypes'
 
@@ -1265,7 +1254,7 @@ def get_ctypes_callable(funcptr, calling_conv, natural_arity):
                 # on ie slackware there was need for RTLD_GLOBAL here.
                 # this breaks a lot of things, since passing RTLD_GLOBAL
                 # creates symbol conflicts on C level.
-                clib = dllclass._dlltype(libpath, **load_library_kwargs)
+                clib = dllclass._dlltype(libpath, use_errno=True)
                 cfunc = get_on_lib(clib, funcname)
                 if cfunc is not None:
                     break
@@ -1516,6 +1505,7 @@ class _lladdress(long):
     def __repr__(self):
         return '<_lladdress %s>' % (self.void_p,)
 
+    __hash__ = long.__hash__
     def __eq__(self, other):
         if not isinstance(other, (int, long)):
             other = cast_adr_to_int(other)

@@ -15,6 +15,7 @@ from rpython.flowspace.objspace import build_flow
 from rpython.tool.ansi_print import AnsiLogger
 from rpython.tool.sourcetools import nice_repr_for_func
 from rpython.config.translationoption import get_platform
+from rpython.tool.twothree import get_function
 
 log = AnsiLogger("flowgraph")
 
@@ -24,18 +25,15 @@ def _annotate_blocks_with_source(graph):
     SpaceOp offsets (set during flow graph construction) are used to map
     back to source line numbers.  Block objects are stable at this point.
     """
-    from rpython.tool.error import offset2lineno
-    if not getattr(graph, 'func', None):
-        return
-    func = graph.func
-    pycode = getattr(func, '__code__', None)
-    if pycode is None:
+    func = getattr(graph, 'func', None)
+    linetable = getattr(graph, 'linetable', None)
+    if func is None or linetable is None:
         return
     for block in graph.iterblocks():
         if block.operations and block.operations[0].offset >= 0:
             try:
-                block.source_line = offset2lineno(pycode,
-                                                  block.operations[0].offset)
+                block.source_line = linetable.offset2lineno(
+                    block.operations[0].offset)
                 block.source_func = func
             except Exception:
                 pass
@@ -169,7 +167,7 @@ def graphof(translator, func):
     result = []
     if hasattr(func, 'im_func'):
         # make it possible to translate bound methods
-        func = func.im_func
+        func = get_function(func)
     for graph in translator.graphs:
         if getattr(graph, 'func', None) is func:
             result.append(graph)

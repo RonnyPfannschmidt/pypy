@@ -299,7 +299,7 @@ def make_stat_result(tup):
         kwds['st_atime'] = tup[7] + 1e-9 * tup[-3]
         kwds['st_mtime'] = tup[8] + 1e-9 * tup[-2]
         kwds['st_ctime'] = tup[9] + 1e-9 * tup[-1]
-    for value, (name, TYPE) in zip(tup, STAT_FIELDS)[N_INDEXABLE_FIELDS:]:
+    for value, (name, TYPE) in list(zip(tup, STAT_FIELDS))[N_INDEXABLE_FIELDS:]:
         if name.startswith('nsec_'):
             continue   # ignore the nsec_Xtime here
         kwds[name] = lltype.cast_primitive(TYPE, value)
@@ -497,7 +497,6 @@ else:
 # these global vars only list the fields defined in the underlying platform
 STAT_FIELD_TYPES = dict(STAT_FIELDS)      # {'st_xxx': TYPE}
 STAT_FIELD_NAMES = [_name for (_name, _TYPE) in STAT_FIELDS]
-del _name, _TYPE
 
 # Negative indices locating the nsec_Xtime fields in the stat tuple.
 # On non-Windows len(STAT_FIELDS)==13 so these are -3,-2,-1.
@@ -852,6 +851,14 @@ if _WIN32:
             errcode = rwin32.GetLastError_saved()
             rwin32.CloseHandle(hFile)
             if res == 0:
+                if errcode in (traits.ERROR_INVALID_PARAMETER,
+                               traits.ERROR_INVALID_FUNCTION,
+                               traits.ERROR_NOT_SUPPORTED):
+                    # a volume or a physical disk, e.g. \\.\C: or
+                    # \\.\PhysicalDrive0, which are block devices
+                    S_IFBLK = 0x6000
+                    return make_stat_result((S_IFBLK,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
                 raise WindowsError(errcode,
                                    "GetFileInformationByHandle failed")
         # without a handle, fileInfo was filled in from the parent directory
@@ -929,4 +936,4 @@ if _WIN32:
         attr = widen(filedata.c_dwFileAttributes)
         if attr & traits.FILE_ATTRIBUTE_REPARSE_POINT:
             return filedata.c_dwReserved0
-        return 0
+        return rffi.cast(rwin32.DWORD, 0)

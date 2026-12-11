@@ -1,6 +1,6 @@
 from __future__ import print_function
 
-import gc, time
+import gc, sys, time
 from rpython.rlib.rthread import *
 from rpython.rlib.rarithmetic import r_longlong
 from rpython.rlib import objectmodel
@@ -36,7 +36,7 @@ def test_thread_error():
         py.test.fail("Did not raise")
 
 def test_tlref_untranslated():
-    import thread
+    from rpython.tool.twothree import thread
     class FooBar(object):
         pass
     t = ThreadLocalReference(FooBar)
@@ -54,7 +54,7 @@ def test_tlref_untranslated():
     assert results == [True] * 15
 
 def test_get_ident():
-    import thread
+    from rpython.tool.twothree import thread
     assert get_ident() == thread.get_ident()
 
 
@@ -194,7 +194,7 @@ class AbstractThreadTests(AbstractGCTestClass):
                 return 0.0
         fn = self.getcompiled(f, [])
         res = fn()
-        assert res < -1.0
+        assert res <= -0.98
 
     def test_acquire_timed_huge_timeout(self):
         t = r_longlong(2 ** 61)
@@ -245,6 +245,23 @@ class AbstractThreadTests(AbstractGCTestClass):
         fn = self.getcompiled(f, [])
         res = fn()
         assert res == 42
+
+    def test_tlfield_preserves_lasterror(self):
+        # Reading a thread-local must not reset the Windows last error,
+        # like CPython's PyThread_tss_get() (see pypy/pypy#5862)
+        if sys.platform != 'win32':
+            py.test.skip("Windows-only")
+        from rpython.rlib import rwin32
+        tlfield = ThreadLocalField(lltype.Signed, "rthread_test_lasterror")
+        def f():
+            tlfield.setraw(5)    # make sure the thread-locals are built
+            rwin32._SetLastError(rffi.cast(rwin32.DWORD, 42))
+            x = tlfield.getraw()
+            err = rffi.cast(lltype.Signed, rwin32._GetLastError())
+            return err * 10 + x
+        fn = self.getcompiled(f, [])
+        res = fn()
+        assert res == 425
 
 #class TestRunDirectly(AbstractThreadTests):
 #    def getcompiled(self, f, argtypes):

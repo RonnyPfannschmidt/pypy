@@ -9,6 +9,7 @@ from rpython.translator.platform import platform as target_platform
 from rpython.rlib.rarithmetic import intmask, r_uint, widen
 import os,sys
 from textwrap import dedent
+from rpython.tool.twothree import long
 
 _POSIX = os.name == "posix"
 _WIN32 = sys.platform == "win32"
@@ -1224,7 +1225,9 @@ if _WIN32:
 
 class cConfig:
     pass
-cConfig.__dict__.update(platform.configure(CConfig))
+# a class __dict__ is read-only on Python 3
+for _key, _value in platform.configure(CConfig).items():
+    setattr(cConfig, _key, _value)
 
 sockaddr_ptr.TO.become(cConfig.sockaddr)
 addrinfo_ptr.TO.become(cConfig.addrinfo)
@@ -1596,12 +1599,6 @@ if WIN32:
     def gai_strerror_str(errno):
         return rwin32.FormatError(errno)
 
-    def socket_strerror_unicode(errno):
-        return rwin32.FormatErrorW(errno)[0].decode('utf-8')
-
-    def gai_strerror_unicode(errno):
-        return rwin32.FormatErrorW(errno)[0].decode('utf-8')
-
     def socket_strerror_utf8(errno):
         return rwin32.FormatErrorW(errno)
 
@@ -1618,12 +1615,6 @@ else:
     socket_strerror_str = os.strerror
     def gai_strerror_str(errno):
         return rffi.constcharp2str(gai_strerror(errno))
-
-    def socket_strerror_unicode(errno):
-        return socket_strerror_str(errno).decode('latin-1')
-
-    def gai_strerror_unicode(errno):
-        return gai_strerror_str(errno).decode('latin-1')
 
     def socket_strerror_utf8(errno):
         msg = socket_strerror_str(errno)

@@ -1,3 +1,4 @@
+import types
 from collections import OrderedDict
 
 from rpython.rtyper.lltypesystem.lltype import (Primitive, Ptr, typeOf,
@@ -58,6 +59,11 @@ class LowLevelDatabase(object):
         # assign to a constant object is something C doesn't think is
         # constant
         self.late_initializations = []
+        # (C file name, function name) for each funcgen that records
+        # RPython tracebacks, see getdebugtracebackindex()
+        self.debug_traceback_names = []
+        # the C file that genc is writing functions to, if any
+        self.debug_traceback_cfilename = None
         self.namespace = CNameManager()
 
         if translator is not None:
@@ -335,7 +341,7 @@ class LowLevelDatabase(object):
 
             if finish_callbacks:
                 logmsg, finish = finish_callbacks.pop(0)
-                if not hasattr(finish, 'next'):
+                if not isinstance(finish, types.GeneratorType):
                     newdependencies = finish()
                 else:
                     # if 'finish' is a generator, consume the next element
@@ -383,7 +389,9 @@ class LowLevelDatabase(object):
                     produce(othernode)
                 result.append(node)
                 seen.add(node)
-        nodes = sorted(self.structdefnodes.values(), key=lambda x: x.name)
+        # nameless nodes first, as None sorted first on Python 2
+        nodes = sorted(self.structdefnodes.values(),
+                       key=lambda x: (x.name is not None, x.name or ''))
         for node in nodes:
             produce(node)
         return result

@@ -18,6 +18,7 @@ from rpython.conftest import option
 from rpython.flowspace.model import summary
 from rpython.translator.tool.cbuild import ExternalCompilationInfo
 from rpython.rlib.rarithmetic import r_singlefloat
+from rpython.tool.twothree import unicode, xrange
 
 PYPY_HOST = '__pypy__' in sys.modules
 
@@ -411,9 +412,9 @@ class BaseTestRffi:
         f1 = self.compile(f, [])
         assert f1() == chr(42)
 
-    def test_generate_return_char_tests(self):
-        yield self.return_char, False
-        yield self.return_char, True
+    @py.test.mark.parametrize('signed', [False, True])
+    def test_generate_return_char_tests(self, signed):
+        self.return_char(signed)
 
     def test_prebuilt_constant(self):
         py.test.skip("Think how to do it sane")
@@ -577,7 +578,7 @@ class BaseTestRffi:
             with scoped_alloc_unicodebuffer(len(d)) as s:
                 for i in range(len(d)):
                     s.raw[i] = d[i]
-                return s.str(len(d)-1).encode('ascii')
+                return wcharpsize2utf8(s.raw, len(d)-1)
         assert f() == d[:-1]
         fn = self.compile(f, [], gcpolicy='ref')
         assert fn() == d[:-1]

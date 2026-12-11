@@ -12,7 +12,7 @@ from rpython.tool.udir import udir
 from rpython.translator.c import gc
 from rpython.translator.c.database import LowLevelDatabase
 from rpython.translator.c.extfunc import pre_include_code_lines
-from rpython.translator.c.support import log
+from rpython.translator.c.support import log, c_char_array_constant
 from rpython.translator.gensupp import uniquemodulename, NameManager
 from rpython.translator.tool.cbuild import ExternalCompilationInfo
 
@@ -363,11 +363,11 @@ class CStandaloneBuilder(CBuilder):
             exe_name = targetdir.join(short)
 
         rules = [
-            ('debug', '', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -DRPY_ASSERT" debug_target'),
-            ('debug_exc', '', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -DRPY_ASSERT -DDO_LOG_EXC" debug_target'),
-            ('debug_mem', '', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -DRPY_ASSERT -DPYPY_USE_TRIVIAL_MALLOC" debug_target'),
-            ('llsafer', '', '$(MAKE) CFLAGS="-O2 -DRPY_LL_ASSERT" $(DEFAULT_TARGET)'),
-            ('lldebug', '', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
+            ('debug', '', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -DRPY_ASSERT" debug_target'),
+            ('debug_exc', '', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -DRPY_ASSERT -DDO_LOG_EXC" debug_target'),
+            ('debug_mem', '', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -DRPY_ASSERT -DPYPY_USE_TRIVIAL_MALLOC" debug_target'),
+            ('llsafer', '', '$(MAKE) CFLAGS="$(CFLAGS) -O2 -DRPY_LL_ASSERT" $(DEFAULT_TARGET)'),
+            ('lldebug', '', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
             ('profile', '', '$(MAKE) CFLAGS="-g -O1 -pg $(CFLAGS) -fno-omit-frame-pointer" LDFLAGS="-pg $(LDFLAGS)" $(DEFAULT_TARGET)'),
         ]
 
@@ -479,13 +479,13 @@ class CStandaloneBuilder(CBuilder):
             mk.rule(*rule)
 
         if self.translator.platform.name == 'msvc':
-            mk.rule('lldebug0','', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -Od -DMAX_STACK_SIZE=8192000 -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
+            mk.rule('lldebug0','', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -Od -DMAX_STACK_SIZE=8192000 -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
             wildcards = '..\*.obj ..\*.pdb ..\*.lib ..\*.dll ..\*.manifest ..\*.exp *.pch'
             cmd =  r'del /s %s $(DEFAULT_TARGET) $(TARGET) $(ASMFILES)' % wildcards
             mk.rule('clean', '',  cmd + ' *.gc?? ..\module_cache\*.gc??')
             mk.rule('clean_noprof', '', cmd)
         else:
-            mk.rule('lldebug0','', '$(MAKE) CFLAGS="$(DEBUGFLAGS) -O0 -DMAX_STACK_SIZE=8192000 -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
+            mk.rule('lldebug0','', '$(MAKE) CFLAGS="$(CFLAGS) $(DEBUGFLAGS) -O0 -DMAX_STACK_SIZE=8192000 -DRPY_ASSERT -DRPY_LL_ASSERT" debug_target'),
             mk.rule('clean', '', 'rm -f $(OBJECTS) $(DEFAULT_TARGET) $(TARGET) $(ASMFILES) $(PRECOMPILEDHEADERS) *.gc?? ../module_cache/*.gc??')
             mk.rule('clean_noprof', '', 'rm -f $(OBJECTS) $(DEFAULT_TARGET) $(TARGET) $(ASMFILES)')
 
@@ -493,12 +493,14 @@ class CStandaloneBuilder(CBuilder):
             raise AssertionError("asmgcc not supported any more")
         else:
             if self.translator.platform.name == 'msvc':
-                mk.definition('DEBUGFLAGS', '-MD -Zi')
+                mk.definition('DEBUGFLAGS', '-MD -Od -Zi')
             else:
                 if self.config.translation.shared:
-                    mk.definition('DEBUGFLAGS', '-O1 -g -fPIC')
+                    mk.definition('DEBUGFLAGS',
+                                  '-O1 -g -fno-omit-frame-pointer -fPIC')
                 else:
-                    mk.definition('DEBUGFLAGS', '-O1 -g')
+                    mk.definition('DEBUGFLAGS',
+                                  '-O1 -g -fno-omit-frame-pointer')
         if self.translator.platform.name == 'msvc':
             mk.rule('debug_target', '$(DEFAULT_TARGET) $(WTARGET)', 'rem')
         else:
@@ -675,7 +677,6 @@ class SourceGenerator:
         print('/***  Implementations                                    ***/', file=f)
         print(file=f)
 
-        print('#define PYPY_FILE_NAME "%s"' % os.path.basename(f.name), file=f)
         print('#include "src/g_include.h"', file=f)
         if self.database.reverse_debugger:
             print('#include "revdb_def.h"', file=f)
@@ -710,19 +711,48 @@ class SourceGenerator:
                     print('/***  Implementations                                    ***/', file=fc)
                     print(file=fc)
                     print('#include "singleheader.h"', file=fc)
-                    print('#define PYPY_FILE_NAME "%s"' % name, file=fc)
                     print('#include "src/g_include.h"', file=fc)
                     if self.database.reverse_debugger:
                         print('#include "revdb_def.h"', file=fc)
                     print(file=fc)
                 print(MARKER, file=fc)
+                # nodeiter generates the code of each function lazily
+                self.database.debug_traceback_cfilename = (
+                    os.path.basename(fc.name))
                 for node, impl in nodeiter:
                     print('\n'.join(impl), file=fc)
                     print(MARKER, file=fc)
+                self.database.debug_traceback_cfilename = None
                 print('/***********************************************************/', file=fc)
+        with self.write_on_maybe_separate_source(
+                f, 'debug_traceback_names.c') as fc:
+            if fc is not f:
+                print('#include "singleheader.h"', file=fc)
+                print('#include "src/g_include.h"', file=fc)
+            gen_debug_traceback_names(fc, self.database)
         print(file=f)
         if self.database.all_field_names is not None:
             gen_fieldstats(f, self)
+
+
+def gen_debug_traceback_names(f, database):
+    offsets = {'': 0}
+    strings = ['\x00']
+    size = 1
+    names = []
+    for cfilename, funcname in database.debug_traceback_names:
+        for s in (cfilename, funcname):
+            if s not in offsets:
+                offsets[s] = size
+                strings.append(s + '\x00')
+                size += len(s) + 1
+            names.append('%d,' % offsets[s])
+    print('const int pypy_debug_traceback_names[] = {', file=f)
+    for i in range(0, len(names), 16):
+        print(''.join(names[i:i+16]), file=f)
+    print('0};', file=f)    # the array must not be empty
+    print('const char pypy_debug_traceback_strings[%d] = %s;' % (
+        size, c_char_array_constant(''.join(strings))), file=f)
 
 
 def gen_structdef(f, database):

@@ -191,6 +191,7 @@ def execute_test(cwd, test, out, logfname, interp, test_driver,
     args = interp + test_driver
     args += ['-p', 'resultlog',
              '--resultlog=%s' % logfname,
+             '--continue-on-collection-errors',
              #'--junitxml=%s.junit' % logfname,
              test]
 
@@ -295,10 +296,16 @@ def worker(num, n, run_param, testdirs, result_queue):
         result_queue.put(('done', test, failure, logdata, output))
 
 invoke_in_thread = thread.start_new_thread
+# let the first worker's Popen fill the host's cffi type cache alone:
+# concurrent first use races on pypy <= 8.0 (fixed by babac47d6a)
+WARMUP_DELAY = 10
 
 def start_workers(n, run_param, testdirs):
     result_queue = Queue.Queue()
-    for i in range(n):
+    invoke_in_thread(worker, (0, n, run_param, testdirs, result_queue))
+    if n > 1:
+        time.sleep(WARMUP_DELAY)
+    for i in range(1, n):
         invoke_in_thread(worker, (i, n, run_param, testdirs,
                                   result_queue))
     return result_queue
@@ -373,11 +380,7 @@ def execute_tests(run_param, testdirs, logfile, out):
 class RunParam(object):
     dry_run = False
     interp = [os.path.abspath(sys.executable)]
-    pytestpath = os.path.abspath(os.path.join('py', 'bin', 'py.test'))
-    if not os.path.exists(pytestpath):
-        pytestpath = os.path.abspath(os.path.join('pytest.py'))
-        assert os.path.exists(pytestpath)
-    test_driver = [pytestpath]
+    test_driver = ['-m', 'pytest']
 
     parallel_runs = 1
     timeout = None
@@ -399,7 +402,11 @@ class RunParam(object):
 
     def is_test_py_file(self, p):
         name = p.basename
-        return name.startswith('test_') and name.endswith('.py')
+        if name.startswith('test_') and name.endswith('.py'):
+            return True
+        if name.startswith('apptest_') and name.endswith('.py'):
+            return True
+        return False
 
     def reltoroot(self, p):
         rel = p.relto(self.root)
