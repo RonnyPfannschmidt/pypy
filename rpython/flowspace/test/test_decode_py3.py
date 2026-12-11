@@ -49,3 +49,19 @@ def test_jump_targets_are_positions():
     assert jumps
     for instr in jumps:
         assert 0 <= instr.target < len(code.instrs), instr
+
+
+def test_exception_table_targets_are_positions():
+    def f(x):
+        try:
+            x()
+        except ValueError:
+            return 1
+        return 0
+    code = decode(f)
+    entries = code.exceptiontable.entries
+    assert entries
+    for start, end, target, depth, lasti, catches in entries:
+        assert 0 <= target < len(code.instrs)
+    [catching] = [entry for entry in entries if entry[5]]
+    assert isinstance(code.instrs[catching[2]], I.PushExcInfo)
