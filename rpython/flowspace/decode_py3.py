@@ -53,6 +53,19 @@ def _normalize(instr, code):
 def _decode_two_locals(instr, code):
     return instr.opname, (instr.arg >> 4, instr.arg & 15)
 
+@_decodes('COMPARE_OP')
+def _decode_comparison(instr, code):
+    # 3.12 shifts the operator by 4 bits, 3.13+ by 5 and adds a flag that
+    # coerces the result to bool; dis names the operator either way
+    operator = instr.argval
+    if operator.startswith('bool('):
+        operator = operator[len('bool('):-1]
+    return instr.opname, opcode.cmp_op.index(operator)
+
+@_decodes('BINARY_OP')
+def _decode_binary_operator(instr, code):
+    return instr.opname, instr.argrepr
+
 @_decodes('LOAD_DEREF', 'STORE_DEREF', 'DELETE_DEREF', 'LOAD_CLOSURE')
 def _decode_free_variable(instr, code):
     # Python 3.11+ numbers these across locals, cells and free variables.
@@ -62,12 +75,50 @@ def _decode_free_variable(instr, code):
 
 
 class HostInstruction(object):
-    """A dis instruction with its normalized name and argument"""
+    """A dis instruction with its normalized name and argument, and what
+    the fusing passes need to know about the host instruction."""
 
     def __init__(self, instr, code):
         self.offset = instr.offset
         self.opname, self.oparg = _normalize(instr, code)
         self.host = instr
+
+    def stack_effect(self):
+        return dis.stack_effect(self.host.opcode, self.host.arg)
+
+    def is_host(self, opname, arg=None):
+        return (self.host.opname == opname and
+                (arg is None or self.host.arg == arg))
+
+    def replace(self, opname, oparg=0):
+        self.opname = opname
+        self.oparg = oparg
+
+
+# ____________________________________________________________
+# Fusing instruction sequences
+
+
+# Python 3.12+ compiles del x[a:b], and 3.14 also x[a:b], to a
+# BUILD_SLICE that the next instruction consumes.  RPython has no slice
+# objects, so the pair decodes as the slice operation of Python 2.
+_SLICE_OPERATIONS = {
+    ('BINARY_SUBSCR', 0): 'SLICE_3',
+    ('BINARY_OP', '[]'): 'SLICE_3',
+    ('STORE_SUBSCR', 0): 'STORE_SLICE_3',
+    ('DELETE_SUBSCR', 0): 'DELETE_SLICE_3',
+}
+
+def _fuse_slice(instrs, i, jump_targets):
+    instr = instrs[i]
+    if instr.is_host('BUILD_SLICE', 2) and i + 1 < len(instrs):
+        following = instrs[i + 1]
+        opname = _SLICE_OPERATIONS.get((following.opname, following.oparg))
+        if opname is not None:
+            instr.replace('NOP')
+            following.replace(opname)
+
+_FUSING_PASSES = [_fuse_slice]
 
 
 class Py3Decoder(Decoder):
@@ -89,7 +140,24 @@ class Py3Decoder(Decoder):
                 prefixes.append(instr.offset)
                 continue
             instrs.append(HostInstruction(instr, self.code))
+        jump_targets = set(instr.host.argval for instr in instrs
+                           if instr.host.opcode in JUMP_OPCODES)
+        for prefix in prefixes:
+            if prefix in jump_targets:
+                jump_targets.add(self._prefixed(instrs, prefix))
+        for fuse in _FUSING_PASSES:
+            for i in range(len(instrs)):
+                fuse(instrs, i, jump_targets)
         return instrs, prefixes
+
+    @staticmethod
+    def _prefixed(instrs, prefix):
+        """The offset of the instruction that the EXTENDED_ARG at 'prefix'
+        belongs to"""
+        for instr in instrs:
+            if instr.offset > prefix:
+                return instr.offset
+        raise BytecodeCorruption("EXTENDED_ARG at the end of the code")
 
     def read(self):
         """Yield (offset, normalized opname, oparg) for each host
@@ -146,9 +214,10 @@ def nothing(decoder, oparg):
 # ____________________________________________________________
 # Interpreter bookkeeping
 
-# interpreter bookkeeping of CPython 3.11+: the flow space takes the free
-# variables from the function's closure (see LoadDeref)
-decodes('NOP', 'RESUME', 'NOT_TAKEN', 'COPY_FREE_VARS')(nothing)
+# TO_BOOL: its consumers, POP_JUMP_IF_* and UNARY_NOT, take the truth value
+# themselves.  The rest is bookkeeping of the interpreter; the flow space
+# takes the free variables from the function's closure (see LoadDeref).
+decodes('NOP', 'RESUME', 'NOT_TAKEN', 'COPY_FREE_VARS', 'TO_BOOL')(nothing)
 
 # ____________________________________________________________
 # Variables, names and constants
@@ -217,6 +286,49 @@ register_all({
 
 decodes('UNARY_NOT')(no_operand(I.UnaryNot))
 
+# BINARY_OP of Python 3.11+, by the operator dis names in its argument
+BINARY_OPERATORS = {
+    '+': op.add, '-': op.sub, '*': op.mul, '/': op.truediv,
+    '//': op.floordiv, '%': op.mod, '<<': op.lshift, '>>': op.rshift,
+    '&': op.and_, '|': op.or_, '^': op.xor,
+    '+=': op.inplace_add, '-=': op.inplace_sub, '*=': op.inplace_mul,
+    '/=': op.inplace_truediv, '//=': op.inplace_floordiv,
+    '%=': op.inplace_mod, '<<=': op.inplace_lshift,
+    '>>=': op.inplace_rshift, '&=': op.inplace_and, '|=': op.inplace_or,
+    '^=': op.inplace_xor,
+}
+
+UNSUPPORTED_OPERATORS = {
+    '**': 'a ** b', '**=': 'a **= b', '@': 'a @ b', '@=': 'a @= b',
+}
+
+@decodes('BINARY_OP')
+def decode_binary_op(decoder, operator):
+    if operator == '[]':
+        return [I.Subscript()]
+    if operator in UNSUPPORTED_OPERATORS:
+        return [I.Unsupported("%s is not RPython"
+                              % (UNSUPPORTED_OPERATORS[operator],))]
+    return [I.BinaryOp(BINARY_OPERATORS[operator])]
+
+decodes('BINARY_SUBSCR')(no_operand(I.Subscript))
+
+COMPARE_OPS = ['lt', 'le', 'eq', 'ne', 'gt', 'ge']
+
+@decodes('COMPARE_OP')
+def decode_compare_op(decoder, oparg):
+    if not 0 <= oparg < len(COMPARE_OPS):
+        raise BytecodeCorruption("bad COMPARE_OP %d" % (oparg,))
+    return [I.Compare(COMPARE_OPS[oparg])]
+
+@decodes('IS_OP')
+def decode_is_op(decoder, invert):
+    return [I.Compare('is_not' if invert else 'is')]
+
+@decodes('CONTAINS_OP')
+def decode_contains_op(decoder, invert):
+    return [I.Compare('not_in' if invert else 'in')]
+
 # ____________________________________________________________
 # Containers and slices
 
@@ -237,6 +349,15 @@ def decode_build_slice(decoder, oparg):
     if oparg not in (2, 3):
         raise BytecodeCorruption("bad BUILD_SLICE %d" % (oparg,))
     return [I.BuildSlice(oparg == 3)]
+
+# x[a:b] with both bounds on the stack: BINARY_SLICE and STORE_SLICE of
+# 3.12+, or the fused BUILD_SLICE (see _fuse_slice)
+decodes('SLICE_3', 'BINARY_SLICE')(
+    lambda decoder, oparg: [I.GetSlice(True, True)])
+decodes('STORE_SLICE_3', 'STORE_SLICE')(
+    lambda decoder, oparg: [I.StoreSlice(True, True)])
+decodes('DELETE_SLICE_3')(
+    lambda decoder, oparg: [I.DeleteSlice(True, True)])
 
 # ____________________________________________________________
 # Calls and functions
