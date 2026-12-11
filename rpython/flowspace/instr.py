@@ -682,6 +682,33 @@ class Reraise(Instr):
         raise ctx.popvalue()
 
 
+class BeforeWith(Instr):
+    """As SetupWith, but the exception table covers the block"""
+    def eval(self, ctx):
+        w_manager = ctx.popvalue()
+        w_exit = op.getattr(w_manager, const("__exit__")).eval(ctx)
+        ctx.pushvalue(w_exit)
+        w_enter = op.getattr(w_manager, const('__enter__')).eval(ctx)
+        ctx.pushvalue(op.simple_call(w_enter).eval(ctx))
+
+
+class WithExceptStart(Instr):
+    """Call __exit__, 'exit_depth' items below the exception"""
+    def __init__(self, exit_depth):
+        self.exit_depth = exit_depth
+
+    def eval(self, ctx):
+        # Note: RPython context managers receive None in lieu of tracebacks
+        # and cannot suppress the exception.
+        w_exc = ctx.peekvalue().w_exc
+        w_exitfunc = ctx.peekvalue(self.exit_depth)
+        # The annotator won't allow to merge exception types with None.
+        # Replace it with the exception value...
+        op.simple_call(w_exitfunc, w_exc.w_value, w_exc.w_value, w_None
+                       ).eval(ctx)
+        ctx.pushvalue(w_None)
+
+
 # ____________________________________________________________
 # Python 2 block stack
 
