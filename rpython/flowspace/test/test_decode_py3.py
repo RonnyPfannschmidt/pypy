@@ -39,3 +39,13 @@ def test_linetable():
     last_offset = decoder.read()[-1][0]
     assert decoder.linetable().offset2lineno(last_offset) == (
         loop.__code__.co_firstlineno + 6)
+
+
+def test_jump_targets_are_positions():
+    code = decode(loop)
+    assert isinstance(code.instrs[-1], I.ReturnValue)
+    jumps = [instr for instr in code.instrs
+             if isinstance(instr, I.JumpInstr)]
+    assert jumps
+    for instr in jumps:
+        assert 0 <= instr.target < len(code.instrs), instr

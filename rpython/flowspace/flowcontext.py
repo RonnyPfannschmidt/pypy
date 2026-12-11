@@ -789,6 +789,17 @@ class IterBlock(ExceptBlock):
         else:
             return ctx.unroll(unroller)
 
+class IterToEndForBlock(ExceptBlock):
+    """IterBlock of the hosts whose exhausted FOR_ITER leaves the iterator
+    on the stack: END_FOR pops it together with a placeholder value"""
+    def handle(self, ctx, unroller):
+        w_exc = unroller.w_exc
+        if ctx.exception_match(w_exc.w_type, const(StopIteration)):
+            ctx.pushvalue(w_None)
+            return self.handlerposition
+        else:
+            return ctx.unroll(unroller)
+
 class FinallyBlock(FrameBlock):
     """A try:finally: block.  Stores the position of the exception handler."""
 
