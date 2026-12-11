@@ -582,6 +582,8 @@ register_all({
     'LIST_APPEND': I.ListAppend,
     'LIST_EXTEND': I.ListExtend,
     'UNPACK_SEQUENCE': I.UnpackSequence,
+    'BUILD_MAP': I.BuildMapFromItems,
+    'BUILD_CONST_KEY_MAP': I.BuildConstKeyMap,
 }, with_oparg)
 
 register_all({
@@ -610,7 +612,7 @@ decodes('STORE_SLICE_3', 'STORE_SLICE')(
 decodes('DELETE_SLICE_3')(
     lambda decoder, oparg: [I.DeleteSlice(True, True)])
 
-decodes('DICT_MERGE')(
+decodes('DICT_MERGE', 'DICT_UPDATE')(
     lambda decoder, oparg: [I.Unsupported("Dict-unpacking is not RPython")])
 
 # ____________________________________________________________
