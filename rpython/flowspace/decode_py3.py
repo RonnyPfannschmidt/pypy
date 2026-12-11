@@ -91,6 +91,11 @@ def _decode_free_variable(instr, code):
 
 @_decodes('CALL_INTRINSIC_1')
 def _decode_intrinsic(instr, code):
+    if instr.argrepr == 'INTRINSIC_STOPITERATION_ERROR':
+        # PEP 479 turns a StopIteration leaving a generator into a
+        # RuntimeError; RPython generators keep Python 2's semantics.  As
+        # a NOP, the handler around the generator body only re-raises.
+        return 'NOP', 0
     return instr.opname, instr.argrepr
 
 def _null_goes_first():
@@ -679,6 +684,11 @@ def decode_end_for(decoder, count):
     return [I.PopTop() for _ in range(count)]
 
 decodes('POP_ITER')(no_operand(I.PopTop))
+
+@decodes('RETURN_GENERATOR')
+def decode_return_generator(decoder, oparg):
+    # the generator object, which POP_TOP drops again
+    return [I.LoadConst(None)]
 
 @decodes('LOAD_SPECIAL')
 def decode_load_special(decoder, name):
