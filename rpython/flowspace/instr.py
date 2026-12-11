@@ -544,6 +544,56 @@ class MakeFunction(Instr):
         ctx.pushvalue(ctx.newfunction(w_codeobj, defaults))
 
 
+# the flags of MAKE_FUNCTION (3.12) and SET_FUNCTION_ATTRIBUTE (3.13+)
+FUNCTION_DEFAULTS = 0x01
+FUNCTION_KWDEFAULTS = 0x02
+FUNCTION_ANNOTATIONS = 0x04
+FUNCTION_CLOSURE = 0x08
+FUNCTION_ANNOTATE = 0x10
+
+def set_function_attribute(ctx, w_function, flag, w_value):
+    """SET_FUNCTION_ATTRIBUTE of Python 3.13+, on the constant function
+    that MAKE_FUNCTION made."""
+    if flag == FUNCTION_DEFAULTS:
+        if not isinstance(w_value, Constant):
+            raise FlowingError("Dynamically created function must"
+                               " have constant default values.")
+        defaults_w = [const(value) for value in w_value.value]
+        return ctx.newfunction(const(w_function.value.__code__), defaults_w)
+    if flag in (FUNCTION_ANNOTATIONS, FUNCTION_ANNOTATE):
+        return w_function
+    if flag == FUNCTION_KWDEFAULTS:
+        raise FlowingError("keyword-only arguments are not RPython")
+    raise FlowingError("closures are not RPython")
+
+
+class SetFunctionAttribute(Instr):
+    def __init__(self, flag):
+        self.flag = flag
+
+    def eval(self, ctx):
+        w_function = ctx.popvalue()
+        w_value = ctx.popvalue()
+        ctx.pushvalue(set_function_attribute(ctx, w_function, self.flag,
+                                             w_value))
+
+
+class MakeFunctionFlags(Instr):
+    """MAKE_FUNCTION of 3.12: code object on top, below it the values of
+    the flags"""
+    def __init__(self, flags):
+        self.flags = flags
+
+    def eval(self, ctx):
+        w_function = ctx.newfunction(ctx.popvalue(), [])
+        for flag in (FUNCTION_CLOSURE, FUNCTION_ANNOTATIONS,
+                     FUNCTION_KWDEFAULTS, FUNCTION_DEFAULTS):
+            if self.flags & flag:
+                w_function = set_function_attribute(ctx, w_function, flag,
+                                                    ctx.popvalue())
+        ctx.pushvalue(w_function)
+
+
 # ____________________________________________________________
 # Control flow
 

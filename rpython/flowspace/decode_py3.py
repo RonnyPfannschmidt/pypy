@@ -129,6 +129,15 @@ def _decode_with_except_start(instr, code):
         return instr.opname, 4
     return instr.opname, 3
 
+@_decodes('MAKE_FUNCTION')
+def _decode_make_function(instr, code):
+    if instr.arg is None:
+        # 3.13+: SET_FUNCTION_ATTRIBUTE sets the rest afterwards
+        return instr.opname, 0
+    # 3.12: the flags of SET_FUNCTION_ATTRIBUTE, all at once; not
+    # Python 2's number of defaults
+    return 'MAKE_FUNCTION_FLAGS', instr.arg
+
 @_decodes('LOAD_GLOBAL')
 def _decode_load_global(instr, code):
     nameindex = code.co_names.index(instr.argval)
@@ -628,6 +637,8 @@ def decode_call_function_ex(decoder, shape):
     return [I.CallEx(n_positional, n_keywords, has_kwslot)]
 
 decodes('MAKE_FUNCTION')(with_oparg(I.MakeFunction))
+decodes('MAKE_FUNCTION_FLAGS')(with_oparg(I.MakeFunctionFlags))
+decodes('SET_FUNCTION_ATTRIBUTE')(with_oparg(I.SetFunctionAttribute))
 
 # ____________________________________________________________
 # Control flow
