@@ -81,6 +81,7 @@ To sum up, there are various possible patterns of interaction:
    also call RPyGilAcquire/RPyGilRelease; see test_standalone.TestShared.
 */
 
+#include <errno.h>
 #include "src/threadlocal.h"
 
 Signed rpy_fastgil = 0;
@@ -116,7 +117,16 @@ void RPyGilAcquireSlowPath(void)
     /* Acquires the GIL.  This is the slow path after which we failed
        the compare-and-swap (after point (5)).  Another thread is busy
        with the GIL.
+
+       Like CPython, preserve errno and the Windows last error: C
+       extensions read them after Py_END_ALLOW_THREADS, but waiting
+       below can change them (e.g. SetWaitableTimerEx() resets the last
+       error when it succeeds).  The fast path doesn't touch them.
      */
+    int saved_errno = errno;
+#ifdef _WIN32
+    DWORD saved_lasterror = GetLastError();
+#endif
     if (1) {      /* preserve commit history */
         int n;
         Signed old_waiting_threads;
@@ -230,6 +240,10 @@ void RPyGilAcquireSlowPath(void)
         mutex1_unlock(&mutex_gil_stealer);
     }
     assert(RPY_FASTGIL_LOCKED(rpy_fastgil));
+#ifdef _WIN32
+    SetLastError(saved_lasterror);
+#endif
+    errno = saved_errno;
 }
 
 Signed RPyGilYieldThread(void)
@@ -258,17 +272,8 @@ Signed RPyGilYieldThread(void)
 void RPyGilReleaseSignal(void)
 {
 #ifdef _WIN32
-    /* Called after the fast-path GIL release (rpy_fastgil set to 0) to wake
-       any stealer thread that is sleeping in mutex2_lock_timeout().  Without
-       this, the stealer must wait for its timed-wait to expire, which on
-       Windows with the default 10-15 ms timer resolution causes severe
-       latency for any code that releases the GIL (e.g. os.stat, lock.acquire).
-       A missed wakeup (due to the signal arriving before the stealer enters its
-       timed-wait) is benign: the stealer will still wake up on its timeout and
-       then immediately acquire the GIL via the fast path.
-       On POSIX, the 0.1ms timeout in mutex2_lock_timeout() is short enough
-       that the extra wakeup is not needed and causes test_interrupt_non_main
-       to hang due to scheduling interference. */
+    /* After a fast-path release from C, wake the stealer now instead of
+       at its next timer tick.  The JIT releases inline without this. */
     if (rpy_waiting_threads > 0) {
         mutex2_signal(&mutex_gil);
     }

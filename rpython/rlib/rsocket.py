@@ -621,6 +621,11 @@ class RSocket(object):
         self.proto = proto
         if HAVE_SOCK_NONBLOCK and type & SOCK_NONBLOCK:
             self.timeout = 0.0
+        elif defaults.timeout < 0.0:
+            # Like CPython, don't touch blocking mode without a default timeout:
+            # WSAEventSelect()-inherited fds fail ioctlsocket(FIONBIO) with WSAEINVAL.
+            # See https://github.com/pypy/pypy/issues/5863
+            self.timeout = -1.0
         else:
             self.settimeout(defaults.timeout)
 
@@ -1394,9 +1399,6 @@ class SocketError(Exception):
     def get_msg(self):
         return ''
 
-    def get_msg_unicode(self):
-        return self.get_msg().decode('latin-1')
-
     def get_msg_utf8(self):
         msg = self.get_msg()
         return msg, len(msg)
@@ -1419,9 +1421,6 @@ class CSocketError(SocketErrorWithErrno):
     def get_msg(self):
         return _c.socket_strerror_str(self.errno)
 
-    def get_msg_unicode(self):
-        return _c.socket_strerror_unicode(self.errno)
-
     def get_msg_utf8(self):
         return _c.socket_strerror_utf8(self.errno)
 
@@ -1434,9 +1433,6 @@ class GAIError(SocketErrorWithErrno):
 
     def get_msg(self):
         return _c.gai_strerror_str(self.errno)
-
-    def get_msg_unicode(self):
-        return _c.gai_strerror_unicode(self.errno)
 
     def get_msg_utf8(self):
         return _c.gai_strerror_utf8(self.errno)

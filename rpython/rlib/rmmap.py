@@ -16,6 +16,7 @@ from rpython.rlib.rarithmetic import intmask
 
 import sys
 import os
+import errno
 import platform
 import stat
 
@@ -748,8 +749,15 @@ if _DARWIN and _ARM64:
         def __init__(self):
             self.counter = 0
 
+    # untranslated: mprotect is process-wide, so the count is too
     nester = Nester()
     _untranslated_jit_chunks = []
+
+    # translated: pthread_jit_write_protect_np is per thread, so the
+    # count must be as well
+    from rpython.rlib import rthread
+    _tl_jit_writing = rthread.ThreadLocalField(lltype.Signed,
+                                               'jit_writing_nesting')
 
     def _untranslated_protect_jit_chunks(prot):
         for addr, map_size in _untranslated_jit_chunks:
@@ -758,28 +766,46 @@ if _DARWIN and _ARM64:
             assert rffi.cast(lltype.Signed, res) == 0
 
     def enter_assembler_writing():
-        if nester.counter == 0:
-            if we_are_translated():
+        if we_are_translated():
+            count = _tl_jit_writing.get_or_make_raw()
+            if count == 0:
                 c_pthread_jit_write_protect_np(rffi.cast(rffi.INT, 0))
-            else:
+            _tl_jit_writing.setraw(count + 1)
+        else:
+            if nester.counter == 0:
                 _untranslated_protect_jit_chunks(PROT_READ | PROT_WRITE)
-        nester.counter += 1
+            nester.counter += 1
     enter_assembler_writing._gctransformer_hint_cannot_collect_ = True
 
     def leave_assembler_writing():
-        nester.counter -= 1
-        if nester.counter == 0:
-            if we_are_translated():
+        if we_are_translated():
+            count = _tl_jit_writing.get_or_make_raw() - 1
+            _tl_jit_writing.setraw(count)
+            if count == 0:
                 c_pthread_jit_write_protect_np(rffi.cast(rffi.INT, 1))
-            else:
+        else:
+            nester.counter -= 1
+            if nester.counter == 0:
                 _untranslated_protect_jit_chunks(PROT_READ | PROT_EXEC)
     leave_assembler_writing._gctransformer_hint_cannot_collect_ = True
+
+    def restore_assembler_writing_after_fork():
+        # macOS fork() gives the child the write-protect state saved at the
+        # thread's last context switch, not the live one. fork() is never
+        # called inside an enter/leave bracket, so the count is 0 here.
+        if we_are_translated():
+            count = _tl_jit_writing.get_or_make_raw()
+            c_pthread_jit_write_protect_np(rffi.cast(rffi.INT, count == 0))
+    restore_assembler_writing_after_fork._gctransformer_hint_cannot_collect_ = True
 
 else:
     def enter_assembler_writing():
         pass
 
     def leave_assembler_writing():
+        pass
+
+    def restore_assembler_writing_after_fork():
         pass
 
 if _POSIX:
@@ -1010,7 +1036,12 @@ elif _MS_WINDOWS:
         # assume -1 and 0 both mean invalid file descriptor
         # to 'anonymously' map memory.
         if fileno != -1 and fileno != 0:
-            fh = rffi.cast(HANDLE, rwin32.get_osfhandle(fileno))
+            try:
+                fh = rffi.cast(HANDLE, rwin32.get_osfhandle(fileno))
+            except WindowsError:
+                # like CPython, an fd the CRT does not know about is
+                # reported as EBADF and not as a windows error
+                raise OSError(errno.EBADF, "Bad file descriptor")
             # Win9x appears to need us seeked to zero
             # SEEK_SET = 0
             # libc._lseek(fileno, 0, SEEK_SET)
