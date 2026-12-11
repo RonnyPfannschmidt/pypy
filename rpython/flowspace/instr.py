@@ -674,10 +674,15 @@ class ForIter(JumpInstr):
 
 
 class ForIterToEndFor(JumpInstr):
-    """FOR_ITER of Python 3.12+: the iterator stays on the stack when it is
-    exhausted, for END_FOR to pop it with a placeholder above it."""
+    """FOR_ITER of Python 3.12+: the iterator is 'depth' items below the
+    top, and stays on the stack when it is exhausted, for END_FOR to pop
+    it with a placeholder above it."""
+    def __init__(self, target, depth):
+        self.target = target
+        self.depth = depth
+
     def eval(self, ctx):
-        w_iterator = ctx.peekvalue()
+        w_iterator = ctx.peekvalue(self.depth)
         ctx.blockstack.append(IterToEndForBlock(ctx, self.target))
         w_nextitem = op.next(w_iterator).eval(ctx)
         ctx.blockstack.pop()

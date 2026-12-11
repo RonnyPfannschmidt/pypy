@@ -69,18 +69,40 @@ def _decode_comparison(instr, code):
 def _decode_binary_operator(instr, code):
     return instr.opname, instr.argrepr
 
+def _iterator_slots():
+    """How many values GET_ITER pushes: 3.15 adds one next to the
+    iterator"""
+    get_iter = opcode.opmap['GET_ITER']
+    if get_iter >= opcode.HAVE_ARGUMENT:
+        return 1 + dis.stack_effect(get_iter, 0)
+    return 1 + dis.stack_effect(get_iter)
+
+ITERATOR_SLOTS = _iterator_slots()
+
+@_decodes('GET_ITER')
+def _decode_get_iter(instr, code):
+    if ITERATOR_SLOTS == 2:
+        return 'GET_ITER_PUSH_NULL', 0
+    return instr.opname, 0
+
 @_decodes('FOR_ITER')
 def _decode_for_iter(instr, code):
     if dis.stack_effect(instr.opcode, instr.arg, jump=True) > 0:
         # 3.12+: an exhausted iterator stays on the stack, and the jump
         # lands on END_FOR, which pops it with a placeholder above it
-        return 'FOR_ITER_TO_END_FOR', instr.argval
+        return 'FOR_ITER_TO_END_FOR', (instr.argval, ITERATOR_SLOTS - 1)
     return instr.opname, instr.argval
 
-@_decodes('END_FOR')
-def _decode_end_for(instr, code):
-    # END_FOR pops two values on 3.12, one on 3.13+
+@_decodes('END_FOR', 'POP_ITER')
+def _decode_pops(instr, code):
+    # END_FOR pops two values on 3.12, one on 3.13+; POP_ITER pops the
+    # iterator's slots
     return instr.opname, -dis.stack_effect(instr.opcode)
+
+@_decodes('IMPORT_NAME')
+def _decode_import_name(instr, code):
+    # 3.15 adds the flags of lazy imports
+    return instr.opname, code.co_names.index(instr.argval)
 
 @_decodes('LOAD_DEREF', 'STORE_DEREF', 'DELETE_DEREF', 'LOAD_CLOSURE')
 def _decode_free_variable(instr, code):
@@ -300,7 +322,8 @@ _FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
 # opcodes that can end an exception handler that only cleans up before
 # RERAISE
 _CLEANUP_OPNAMES = frozenset(['NOP', 'COPY', 'SWAP', 'POP_TOP', 'POP_EXCEPT',
-                              'LOAD_CONST', 'STORE_FAST', 'DELETE_FAST'])
+                              'LOAD_CONST', 'LOAD_COMMON_CONSTANT',
+                              'STORE_FAST', 'DELETE_FAST'])
 
 
 class Py3Decoder(Decoder):
@@ -677,13 +700,20 @@ decodes('POP_JUMP_IF_TRUE')(conditional_jump(I.PopJumpIf, True))
 decodes('POP_JUMP_IF_NONE')(conditional_jump(I.PopJumpIfNone, True))
 decodes('POP_JUMP_IF_NOT_NONE')(conditional_jump(I.PopJumpIfNone, False))
 
-decodes('FOR_ITER_TO_END_FOR')(with_oparg(I.ForIterToEndFor))
+@decodes('GET_ITER_PUSH_NULL')
+def decode_get_iter_push_null(decoder, oparg):
+    # 3.15 keeps an index next to the iterator of a list or tuple; the
+    # flow space always iterates with next()
+    return [I.GetIter(), I.PushNull()]
 
-@decodes('END_FOR')
-def decode_end_for(decoder, count):
+@decodes('FOR_ITER_TO_END_FOR')
+def decode_for_iter_to_end_for(decoder, target_and_depth):
+    target, depth = target_and_depth
+    return [I.ForIterToEndFor(target, depth)]
+
+@decodes('END_FOR', 'POP_ITER')
+def decode_pops(decoder, count):
     return [I.PopTop() for _ in range(count)]
-
-decodes('POP_ITER')(no_operand(I.PopTop))
 
 @decodes('RETURN_GENERATOR')
 def decode_return_generator(decoder, oparg):
