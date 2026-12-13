@@ -300,8 +300,24 @@ def _fuse_dict_update(instrs, i, jump_targets):
         instrs[i].replace('STORE_MAP_ITEMS', instrs[i - 1].oparg)
         instrs[i - 1].replace('NOP')
 
+def _fuse_iterated_display(instrs, i, jump_targets):
+    # for x in [a, b] and [... for x in [a, b]]: Python 3 builds the list
+    # display that a loop iterates as a tuple, or loads it as a constant
+    # tuple.  RPython iterates lists, not tuples, so build the list that
+    # Python 2 built.
+    if (instrs[i].is_host('GET_ITER') and i >= 1 and
+            instrs[i - 1].offset not in jump_targets and
+            instrs[i].offset not in jump_targets):
+        display = instrs[i - 1]
+        if display.is_host('BUILD_TUPLE'):
+            display.replace('BUILD_LIST', display.oparg)
+        elif (display.is_host('LOAD_CONST') and
+                type(display.host.argval) is tuple):
+            display.replace('BUILD_LIST_FROM_CONST', display.oparg)
+
 _FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
-                  _fuse_star_call, _fuse_dict_update]
+                  _fuse_star_call, _fuse_dict_update,
+                  _fuse_iterated_display]
 
 
 # opcodes that can end an exception handler that only cleans up before
