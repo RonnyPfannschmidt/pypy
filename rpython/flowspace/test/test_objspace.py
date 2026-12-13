@@ -852,6 +852,19 @@ class TestFlowObjSpace(Base):
             assert ops['newdict'] == 1
             assert ops['setitem'] == n
 
+    def test_loops_over_list_displays_iterate_lists(self):
+        # Python 3 builds the list display that a loop iterates as a tuple
+        def f(a, b):
+            total = 0
+            for x in [a, b]:
+                total += x
+            for y in [1, 2]:
+                total += y
+            return total + len([z for z in [a, b]])
+        ops = self.all_operations(self.codetest(f))
+        assert ops['newlist'] == 4
+        assert 'newtuple' not in ops
+
     def test_dict_unpacking(self):
         if sys.version_info < (3,):
             py.test.skip("{**d} is a syntax error on Python 2")
