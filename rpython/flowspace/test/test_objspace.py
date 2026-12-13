@@ -823,6 +823,32 @@ class TestFlowObjSpace(Base):
         assert ops['newdict'] == 2
         assert ops['setitem'] == 3
 
+    def test_dict_literals_of_many_pairs(self):
+        # 3.12+ fill a dict display of more than 16 pairs with MAP_ADD,
+        # and the pairs after the 17th with BUILD_MAP and DICT_UPDATE
+        def f(a):
+            return {'k0': a, 'k1': a, 'k2': a, 'k3': a, 'k4': a, 'k5': a,
+                    'k6': a, 'k7': a, 'k8': a, 'k9': a, 'k10': a, 'k11': a,
+                    'k12': a, 'k13': a, 'k14': a, 'k15': a, 'k16': a}
+        def g(a, b, c, d, e):
+            return {a: a, b: a, c: a, d: a, e: a, a + 1: a, b + 1: a,
+                    c + 1: a, d + 1: a, e + 1: a, a + 2: a, b + 2: a,
+                    c + 2: a, d + 2: a, e + 2: a, a + 3: a, b + 3: a,
+                    c + 3: a, d + 3: a, e + 3: a}
+        for func, n in [(f, 17), (g, 20)]:
+            ops = self.all_operations(self.codetest(func))
+            assert ops['newdict'] == 1
+            assert ops['setitem'] == n
+
+    def test_dict_unpacking(self):
+        if sys.version_info < (3,):
+            py.test.skip("{**d} is a syntax error on Python 2")
+        namespace = {}
+        exec("def f(a, b):\n    return {'k': a, **b}\n", namespace)
+        with py.test.raises(FlowingError) as excinfo:
+            build_flow(namespace['f'])
+        assert 'Dict-unpacking is not RPython' in str(excinfo.value)
+
     def test_constant_list_literal(self):
         def f():
             return [1, 2, 3]
