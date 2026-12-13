@@ -279,8 +279,20 @@ def _fuse_star_call(instrs, i, jump_targets):
                 instrs[j].replace('NOP')
     call.replace('CALL_FUNCTION_EX', (n_positional, n_keywords, has_kwslot))
 
+def _fuse_dict_update(instrs, i, jump_targets):
+    # 3.12+ build a dict display of more than 16 pairs as an empty dict,
+    # MAP_ADD 1 for each of the first pairs, and BUILD_MAP n with
+    # DICT_UPDATE 1 for each group after them.  A DICT_UPDATE of a dict it
+    # did not just build is {**d}, which stays unsupported.
+    if (instrs[i].is_host('DICT_UPDATE', 1) and i >= 1 and
+            instrs[i - 1].is_host('BUILD_MAP') and
+            instrs[i - 1].offset not in jump_targets and
+            instrs[i].offset not in jump_targets):
+        instrs[i].replace('STORE_MAP_ITEMS', instrs[i - 1].oparg)
+        instrs[i - 1].replace('NOP')
+
 _FUSING_PASSES = [_fuse_slice, _fuse_constant_list, _fuse_keyword_names,
-                  _fuse_star_call]
+                  _fuse_star_call, _fuse_dict_update]
 
 
 # opcodes that can end an exception handler that only cleans up before
@@ -612,6 +624,18 @@ decodes('STORE_SLICE_3', 'STORE_SLICE')(
 decodes('DELETE_SLICE_3')(
     lambda decoder, oparg: [I.DeleteSlice(True, True)])
 
+@decodes('MAP_ADD')
+def decode_map_add(decoder, depth):
+    # a comprehension's MAP_ADD has its iterator between the pair and the
+    # dict; a dict display's has the dict right below (see
+    # _fuse_dict_update)
+    if depth == 1:
+        return [I.StoreMapItems(1)]
+    return [I.Unsupported("dict comprehensions is not RPython")]
+
+decodes('STORE_MAP_ITEMS')(
+    lambda decoder, count: [I.StoreMapItems(count)])
+
 decodes('DICT_MERGE', 'DICT_UPDATE')(
     lambda decoder, oparg: [I.Unsupported("Dict-unpacking is not RPython")])
 
@@ -693,5 +717,4 @@ register_all({
     'STORE_DEREF': 'closures',
     'BUILD_SET': 'building sets',
     'SET_ADD': 'set comprehensions',
-    'MAP_ADD': 'dict comprehensions',
 }, unsupported)

@@ -349,6 +349,20 @@ class StoreMap(Instr):
         op.setitem(w_dict, w_key, w_value).eval(ctx)
 
 
+class StoreMapItems(Instr):
+    """Store the 'count' key-value pairs on the stack into the dict below
+    them.  Python 3.12+ fill a dict display of more than 16 pairs this
+    way: MAP_ADD 1 stores one pair, BUILD_MAP and DICT_UPDATE the rest."""
+    def __init__(self, count):
+        self.count = count
+
+    def eval(self, ctx):
+        items = ctx.popvalues(2 * self.count)
+        w_dict = ctx.peekvalue()
+        for w_key, w_value in zip(items[0::2], items[1::2]):
+            op.setitem(w_dict, w_key, w_value).eval(ctx)
+
+
 def constant_slice_bounds(w_index):
     """(w_start, w_stop) if w_index is a constant slice without a step.
 
