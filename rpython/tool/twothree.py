@@ -82,6 +82,8 @@ except AttributeError:
 # instance of type, so a check for "type or ClassType" is a check for type.
 ClassType = getattr(types, 'ClassType', type)
 
+StandardError = getattr(builtins, 'StandardError', Exception)
+
 try:
     from urllib.request import urlopen
 except ImportError:
