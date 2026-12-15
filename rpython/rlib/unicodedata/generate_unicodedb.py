@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 from rpython.rlib.rarithmetic import r_longlong, r_int32, r_uint32, intmask
 from rpython.rtyper.lltypesystem.rffi import r_ushort, r_short
 from rpython.rlib.unicodedata.codegen import CodeWriter, getsize_unsigned, get_char_list_offset
+from rpython.tool.twothree import unichr
 
 MAXUNICODE = 0x10FFFF     # the value of sys.maxunicode of wide Python builds
 
@@ -740,7 +741,7 @@ def write_character_names(outfile, table, base_mod):
 
 def writeUnicodedata(version, version_tuple, table, outfile, base):
     if base:
-        outfile.print_code('import %s as base_mod' % base)
+        outfile.print_code('from rpython.rlib.unicodedata import %s as base_mod' % base)
         base_mod = __import__(base)
     else:
         outfile.print_code("base_mod = None")

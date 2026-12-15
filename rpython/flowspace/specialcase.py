@@ -1,4 +1,6 @@
 import os
+import stat
+import types
 from rpython.flowspace.model import Constant
 
 SPECIAL_CASES = {}
@@ -66,6 +68,13 @@ redirect_function(os.path.abspath, 'rpython.rlib.rpath.rabspath')
 redirect_function(os.path.join,    'rpython.rlib.rpath.rjoin')
 if hasattr(os.path, 'splitdrive'):
     redirect_function(os.path.splitdrive, 'rpython.rlib.rpath.rsplitdrive')
+
+# CPython 3 implements the mode tests of stat in C
+for _name in ['S_IMODE', 'S_IFMT', 'S_ISDIR', 'S_ISCHR', 'S_ISBLK',
+              'S_ISREG', 'S_ISFIFO', 'S_ISLNK', 'S_ISSOCK']:
+    if isinstance(getattr(stat, _name), types.BuiltinFunctionType):
+        redirect_function(getattr(stat, _name), 'rpython.rlib.rstat.' + _name)
+del _name
 
 # _________________________________________________________________________
 # a simplified version of the basic printing routines, for RPython programs
