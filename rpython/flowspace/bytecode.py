@@ -50,13 +50,44 @@ class LineTable(object):
         return self.linenos[bisect_right(self.offsets, offset) - 1]
 
 
+class ExceptionTable(object):
+    """The exception table of CPython 3.11+: where an exception raised at
+    a host offset is handled.  Python 2 code has an empty one, because
+    the block stack handles its exceptions."""
+
+    def __init__(self, entries):
+        """'entries' are (start, end, target, depth, lasti, catches)
+        tuples: host offsets from 'start' up to 'end' (exclusive) unwind
+        the stack to 'depth' and continue at the position 'target', with
+        the offset of the instruction that raised pushed first if 'lasti'.
+        'catches' tells if that handler does more than clean up and
+        re-raise."""
+        self.entries = entries
+
+    def handler(self, offset):
+        """The entry that handles an exception at 'offset', or None"""
+        for entry in self.entries:
+            if entry[0] <= offset < entry[1]:
+                return entry
+        return None
+
+    def catches(self, offset):
+        """Whether an exception at 'offset' reaches a handler that does
+        more than clean up and re-raise it."""
+        entry = self.handler(offset)
+        return entry is not None and entry[5]
+
+NO_EXCEPTION_TABLE = ExceptionTable(())
+
+
 class FlowCode(object):
     """
     A host code object decoded into a list of instructions (see instr.py)
     """
 
     def __init__(self, signature, nlocals, varnames, freevars, flags,
-                 filename, name, firstlineno, instrs, linetable):
+                 filename, name, firstlineno, instrs, linetable,
+                 exceptiontable=NO_EXCEPTION_TABLE):
         assert nlocals >= 0
         self.signature = signature
         self.nlocals = nlocals
@@ -68,6 +99,7 @@ class FlowCode(object):
         self.firstlineno = firstlineno
         self.instrs = instrs
         self.linetable = linetable
+        self.exceptiontable = exceptiontable
 
     @property
     def formalargcount(self):

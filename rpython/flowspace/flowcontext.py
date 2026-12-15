@@ -302,8 +302,9 @@ class FlowContext(object):
             self.recorder.guessexception(self, *exceptions)
 
     def has_exc_handler(self):
-        return any(isinstance(block, (ExceptBlock, FinallyBlock))
-                for block in self.blockstack)
+        return (any(isinstance(block, (ExceptBlock, FinallyBlock))
+                    for block in self.blockstack) or
+                self.code.exceptiontable.catches(self.last_offset))
 
     def build_flow(self):
         graph = self.graph
@@ -409,7 +410,21 @@ class FlowContext(object):
             if isinstance(signal, block.handles):
                 return block.handle(self, signal)
             block.cleanupstack(self)
+        if isinstance(signal, Raise):
+            entry = self.code.exceptiontable.handler(self.last_offset)
+            if entry is not None:
+                return self.enter_handler(entry, signal)
         return signal.nomoreblocks(self)
+
+    def enter_handler(self, entry, signal):
+        """Enter a handler of the Python 3.11+ exception table."""
+        _, _, target, depth, lasti, _ = entry
+        self.dropvaluesuntil(depth)
+        if lasti:
+            # RERAISE restores f_lasti from it; the flow space has no use
+            self.pushvalue(w_None)
+        self.pushvalue(signal)
+        return target
 
     def appcall(self, func, *args_w):
         """Call an app-level RPython function directly"""
@@ -520,6 +535,9 @@ class FlowContext(object):
         try:
             mod = __import__(name, glob, loc, frm, level)
         except ImportError as e:
+            if type(e) is not ImportError:
+                # ModuleNotFoundError of Python 3
+                e = ImportError(*e.args)
             raise Raise(const(e))
         return const(mod)
 
