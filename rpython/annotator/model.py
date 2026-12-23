@@ -40,7 +40,7 @@ from rpython.tool import descriptor
 from rpython.tool.pairtype import pair, extendabletype, doubledispatch
 from rpython.rlib.rarithmetic import r_uint, base_int, r_singlefloat, r_longfloat
 from functools import reduce
-from rpython.tool.twothree import unicode, with_metaclass
+from rpython.tool.twothree import get_class, get_function, unicode, with_metaclass
 
 
 class State(object):
@@ -237,7 +237,7 @@ class SomeBool(SomeInteger):
 
     def set_knowntypedata(self, knowntypedata):
         assert not hasattr(self, 'knowntypedata')
-        for key, value in knowntypedata.items():
+        for key, value in list(knowntypedata.items()):
             if not value:
                 del knowntypedata[key]
         if knowntypedata:
@@ -639,9 +639,9 @@ class SomeBuiltin(SomeObject):
     def __init__(self, analyser, s_self=None, methodname=None):
         if isinstance(analyser, MethodType):
             analyser = descriptor.InstanceMethod(
-                analyser.im_func,
-                analyser.im_self,
-                analyser.im_class)
+                get_function(analyser),
+                analyser.__self__,
+                get_class(analyser))
         self.analyser = analyser
         self.s_self = s_self
         self.methodname = methodname
@@ -656,9 +656,9 @@ class SomeBuiltinMethod(SomeBuiltin):
     def __init__(self, analyser, s_self, methodname):
         if isinstance(analyser, MethodType):
             analyser = descriptor.InstanceMethod(
-                analyser.im_func,
-                analyser.im_self,
-                analyser.im_class)
+                get_function(analyser),
+                analyser.__self__,
+                get_class(analyser))
         self.analyser = analyser
         self.s_self = s_self
         self.methodname = methodname
