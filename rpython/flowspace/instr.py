@@ -295,6 +295,19 @@ class ListAppend(Instr):
         op.simple_call(w_append_meth, w_value).eval(ctx)
 
 
+class ListExtend(Instr):
+    """Extend the list found 'depth' items below the top with the top
+    item"""
+    def __init__(self, depth):
+        self.depth = depth
+
+    def eval(self, ctx):
+        w_iterable = ctx.popvalue()
+        w_list = ctx.peekvalue(self.depth - 1)
+        w_extend = op.getattr(w_list, const('extend')).eval(ctx)
+        op.simple_call(w_extend, w_iterable).eval(ctx)
+
+
 class StoreMap(Instr):
     def eval(self, ctx):
         w_key = ctx.popvalue()
@@ -420,6 +433,70 @@ class Py2Call(Instr):
             keywords[w_key.value] = w_value
         arguments = ctx.popvalues(self.nargs)
         w_function = ctx.popvalue()
+        ctx.pushvalue(ctx.call_function(w_function, arguments, keywords,
+                                        w_star))
+
+
+def pop_callable(ctx, arguments):
+    """Pop the two values below the arguments of a Python 3.11+ call: the
+    callable and NULL, in either order (PUSH_NULL goes first on 3.11 and
+    3.12, second on 3.13+), or a method and its self."""
+    w_second = ctx.popvalue()
+    w_first = ctx.popvalue()
+    if w_first is None:
+        return w_second, arguments
+    if w_second is None:
+        return w_first, arguments
+    return w_first, [w_second] + arguments
+
+
+class Call(Instr):
+    """CALL of Python 3.11+"""
+    def __init__(self, nargs):
+        self.nargs = nargs
+
+    def call(self, ctx, keyword_names):
+        arguments = ctx.popvalues(self.nargs)
+        w_function, arguments = pop_callable(ctx, arguments)
+        keywords = {}
+        if keyword_names:
+            n_positional = len(arguments) - len(keyword_names)
+            keywords = dict(zip(keyword_names, arguments[n_positional:]))
+            arguments = arguments[:n_positional]
+        ctx.pushvalue(ctx.call_function(w_function, arguments, keywords))
+
+    def eval(self, ctx):
+        self.call(ctx, ())
+
+
+class CallKw(Call):
+    """CALL_KW of Python 3.13+: the tuple of keyword names is on top"""
+    def eval(self, ctx):
+        w_names = ctx.popvalue()
+        self.call(ctx, w_names.value)
+
+
+class CallEx(Instr):
+    """CALL_FUNCTION_EX of Python 3, with the shape that the decoder found
+    for its arguments (see decode_py3._fuse_star_call)"""
+    def __init__(self, n_positional, n_keywords, has_kwslot):
+        self.n_positional = n_positional
+        self.n_keywords = n_keywords
+        self.has_kwslot = has_kwslot
+
+    def eval(self, ctx):
+        keywords = {}
+        if self.has_kwslot:
+            if self.n_keywords is None:
+                if ctx.popvalue() is not None:
+                    raise FlowingError("Dict-unpacking is not RPython")
+            else:
+                items = ctx.popvalues(2 * self.n_keywords)
+                for i in range(0, len(items), 2):
+                    keywords[items[i].value] = items[i + 1]
+        w_star = ctx.popvalue()
+        arguments = ctx.popvalues(self.n_positional)
+        w_function, arguments = pop_callable(ctx, arguments)
         ctx.pushvalue(ctx.call_function(w_function, arguments, keywords,
                                         w_star))
 
