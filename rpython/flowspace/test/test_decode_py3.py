@@ -72,3 +72,21 @@ def test_cleanup_handlers_do_not_catch():
         return [x + 1 for x in xs]
     code = decode(f)
     assert not any(entry[5] for entry in code.exceptiontable.entries)
+
+
+# opcodes that no code object contains: dis hides CACHE entries and
+# instrumented or specialized forms, and pseudo-opcodes (numbered from 256)
+# exist only in the compiler
+NOT_IN_CODE_OBJECTS = set(['CACHE', 'RESERVED', 'ENTER_EXECUTOR',
+                           'INTERPRETER_EXIT', 'EXIT_INIT_CHECK',
+                           'TRACE_RECORD'])
+
+# decoded away in Py3Decoder.read()
+HANDLED_IN_READ = set(['EXTENDED_ARG', 'KW_NAMES'])
+
+def test_every_opcode_is_decoded():
+    opnames = set(name for name, num in opcode.opmap.items()
+                  if num < 256 and not name.startswith('INSTRUMENTED_'))
+    missing = (opnames - set(Py3Decoder.opcodes) - HANDLED_IN_READ -
+               NOT_IN_CODE_OBJECTS)
+    assert not missing
